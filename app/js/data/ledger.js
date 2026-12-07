@@ -1,6 +1,9 @@
 // Regras de lançamento: toda transação tira `amount` de `from` e põe em `to`.
 // Tipos: spend (gasto), transfer, adjust (ajuste manual; amount pode ser
 // negativo), income, expense, contribution (aporte em meta).
+//
+// `amount` é sempre em reais. Quando um dos lados é uma conta em dólar, o que
+// sai ou entra nela, em centavos de dólar, vem em `usd.from` / `usd.to`.
 
 function findAccount(state, id) {
   return id ? state.accounts.find((a) => a.id === id) : null;
@@ -9,8 +12,8 @@ function findAccount(state, id) {
 function move(state, tx, sign) {
   const from = findAccount(state, tx.from);
   const to = findAccount(state, tx.to);
-  if (from) from.balance -= sign * tx.amount;
-  if (to) to.balance += sign * tx.amount;
+  if (from) from.balance -= sign * (tx.usd?.from ?? tx.amount);
+  if (to) to.balance += sign * (tx.usd?.to ?? tx.amount);
 }
 
 /** Aplica a transação (muta o estado) e a registra. */

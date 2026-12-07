@@ -1,4 +1,4 @@
-import { h, toast, confirmDialog, closeSheet } from '../dom.js';
+import { h, toast, confirmDialog, closeSheet, amount } from '../dom.js';
 import { icon } from '../icons.js';
 import * as store from '../../data/store.js';
 import * as sync from '../../data/sync.js';
@@ -9,6 +9,10 @@ import { APP_VERSION } from '../../version.js';
 import { formatBRL } from '../../core/money.js';
 import { savingFloor } from '../../core/savings.js';
 import { cloudSheet, statusText, statusTone } from '../backup.js';
+import * as rates from '../../data/rates.js';
+import { hasUSD, rateOf, parseRate, formatRate } from '../../core/fx.js';
+import { sourceLabel } from '../../core/rates.js';
+import { quoteWhen, quoteIsStale } from '../currency.js';
 
 /**
  * Parâmetros de resgate. Em Ajustes só os números; na configuração inicial
@@ -92,6 +96,59 @@ function savingsSettings(ctx) {
   return h('section', { class: 'card' }, sw.el, status && h('p', { class: 'caption' }, status));
 }
 
+/**
+ * Cotação do dólar (só aparece quando há conta em dólar): o valor em uso, de
+ * quando é, o botão de buscar agora e, se a busca não chegar, o campo para digitar.
+ */
+function dollarSettings(ctx) {
+  const { state } = ctx;
+  const fx = state.fx;
+  const rate = rateOf(state);
+  const st = rates.getStatus();
+  const loading = st.state === 'loading';
+  const failed = st.state === 'error';
+  const when = !rate ? 'O app ainda não conseguiu buscar a cotação.'
+    : fx.source === 'manual' ? `Digitada por você, ${quoteWhen(fx)}. Vale até a próxima atualização automática.`
+      : `Cotação de ${quoteWhen(fx)}. Fonte: ${sourceLabel(fx.source)}.`;
+  // âmbar só quando o app precisa de você: sem cotação, ou a automática parou de chegar
+  // (com cotação digitada, a linha de cima já diz que ela vale até a automática voltar)
+  const trouble = !rate ? 'Sem cotação, as contas em dólar ficam fora do limite do dia. Busque agora ou digite a cotação.'
+    : fx.source === 'manual' ? null
+      : failed ? (st.error === 'offline' ? 'Sem internet: fica valendo a última cotação.' : 'Não deu para atualizar agora: fica valendo a última cotação. O app tenta de novo sozinho.')
+        : quoteIsStale(fx) ? 'A cotação não é atualizada há mais de um dia.' : null;
+  const input = h('input', { type: 'text', inputmode: 'decimal', placeholder: '5,4321', maxlength: 8, 'aria-label': 'Cotação do dólar, em reais' });
+  const err = errorBox();
+  const useTyped = () => {
+    const typed = parseRate(input.value);
+    if (!typed) return fail(err, 'Use o valor de um dólar em reais, como 5,43.', input);
+    fail(err, '');
+    rates.setManual(typed);
+    toast(`Dólar a ${formatRate(typed)}`);
+  };
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); useTyped(); } });
+  const manual = h('details', { class: 'more', open: !rate || undefined },
+    h('summary', {}, 'Digitar a cotação'),
+    h('div', {},
+      inlineField('Um dólar em reais', input, 'Use se a busca automática não chegar.', { unit: 'R$', prefix: true }),
+      err,
+      h('button', { type: 'button', class: 'btn block', onclick: useTyped }, 'Usar esta cotação')));
+  return h('section', { class: 'card' },
+    h('div', { class: 'stat' },
+      h('span', { class: 'stat-label' }, 'Um dólar vale'),
+      amount(rate ? formatRate(rate) : 'Sem cotação', 'md'),
+      h('span', { class: 'field-hint' }, when)),
+    trouble && h('p', { class: 'notice', role: 'status' }, icon('alert', { size: 18 }), h('span', {}, trouble)),
+    h('button', {
+      type: 'button', class: 'btn block', disabled: loading,
+      onclick: async () => {
+        const got = await rates.refresh({ force: true });
+        toast(got ? `Dólar a ${formatRate(got.rate)}` : 'Não deu para buscar a cotação agora.');
+      },
+    }, icon('refresh', { size: 18 }), loading ? 'Buscando a cotação' : 'Atualizar agora'),
+    h('p', { class: 'caption' }, 'O app busca a cotação sozinho ao abrir e a cada 5 minutos. Saldos, receitas e despesas em dólar entram no limite do dia por ela.'),
+    manual);
+}
+
 export function exportBackup() {
   const blob = new Blob([store.exportJSON()], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
@@ -163,6 +220,8 @@ export function renderSettings(ctx) {
     expensesList(state, null),
     h('h2', { class: 'section-label' }, 'Limite do dia'),
     limitSettings(state),
+    hasUSD(state) && h('h2', { class: 'section-label' }, 'Dólar'),
+    hasUSD(state) && dollarSettings(ctx),
     h('h2', { class: 'section-label' }, 'Resgates'),
     refillSettings(state),
     h('h2', { class: 'section-label' }, 'Poupança'),

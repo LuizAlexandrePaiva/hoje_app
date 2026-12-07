@@ -5,6 +5,7 @@
 import { iso, parts, addDays, daysInMonth, addMonths, monthKey } from './dates.js';
 import { nthBusinessDay } from './businessDays.js';
 import { invoiceSummary } from './invoice.js';
+import { fxOf, usdToBRL } from './fx.js';
 
 /** Data prevista de uma receita/despesa num mês, ou null. */
 export function ruleDate(rule, y, m) {
@@ -24,7 +25,19 @@ function amountFor(item, mk) {
 /** Quanto uma ocorrência pode ser adiada ou antecipada (dias). */
 export const MAX_MOVE_DAYS = 45;
 
-function monthly(item, kind, from, to, moved, invoices = {}) {
+/**
+ * Receita ou despesa de conta em dólar: o valor cadastrado é em dólar. A
+ * ocorrência leva `usd` (centavos de dólar) e `amount` em reais pela cotação
+ * de agora. Cartão não sai de conta em dólar: fica como está.
+ */
+function inReais(occ, fx) {
+  if (!fx || occ.isCard || !fx.ids.has(occ.accountId)) return occ;
+  occ.usd = occ.amount;
+  occ.amount = usdToBRL(occ.amount, fx.rate);
+  return occ;
+}
+
+function monthly(item, kind, from, to, moved, invoices = {}, fx = null) {
   const out = [];
   const a = parts(from);
   const b = parts(to);
@@ -55,18 +68,18 @@ function monthly(item, kind, from, to, moved, invoices = {}) {
       occ.invoice = invoiceSummary(occ.amount, invoices[key]);
       occ.amount = occ.invoice.total;
     }
-    out.push(occ);
+    out.push(inReais(occ, fx));
   }
   return out;
 }
 
 /** Receita agendada uma única vez (rule.type === 'once'). */
-function once(item, from, to, moved) {
+function once(item, from, to, moved, fx = null) {
   const key = `income:${item.id}:unica`;
   const original = item.rule.date;
   const date = moved[key] || original;
   if (!original || date < from || date > to) return [];
-  return [{
+  return [inReais({
     key,
     kind: 'income',
     sourceId: item.id,
@@ -77,24 +90,26 @@ function once(item, from, to, moved) {
     accountId: item.accountId,
     isSalary: !!item.isSalary,
     once: true,
-  }];
+  }, fx)];
 }
 
 /**
  * Todas as ocorrências (liquidadas ou não) com data em [from, to].
  * kind: 'income' (crédito em accountId), 'expense' (débito de accountId),
  * 'contribution' (sai de accountId e vai para toAccountId).
+ * `amount` é sempre em reais; receita ou despesa de conta em dólar traz também `usd`.
  */
 export function expandOccurrences(state, from, to) {
   const out = [];
   const moved = state.moved || {};
+  const fx = fxOf(state);
   for (const inc of state.incomes || []) {
     if (inc.active === false) continue;
-    out.push(...(inc.rule?.type === 'once' ? once(inc, from, to, moved) : monthly(inc, 'income', from, to, moved)));
+    out.push(...(inc.rule?.type === 'once' ? once(inc, from, to, moved, fx) : monthly(inc, 'income', from, to, moved, {}, fx)));
   }
   for (const exp of state.expenses || []) {
     if (exp.active === false) continue;
-    out.push(...monthly(exp, 'expense', from, to, moved, state.invoices || {}));
+    out.push(...monthly(exp, 'expense', from, to, moved, state.invoices || {}, fx));
   }
   const goals = new Map((state.goals || []).map((g) => [g.id, g]));
   for (const c of state.contributions || []) {
@@ -132,7 +147,7 @@ export function occurrenceByKey(state, key) {
   if (!original) return null;
   const moved = state.moved || {};
   const date = moved[key] || original;
-  return monthly(item, kind, date, date, moved, state.invoices || {}).find((e) => e.key === key) || null;
+  return monthly(item, kind, date, date, moved, state.invoices || {}, fxOf(state)).find((e) => e.key === key) || null;
 }
 
 /** Quantos dias para trás procuramos pendências não confirmadas. */

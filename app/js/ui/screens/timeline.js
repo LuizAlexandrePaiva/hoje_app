@@ -2,7 +2,7 @@
 
 import { h, svg, amountParts } from '../dom.js';
 import { icon } from '../icons.js';
-import { formatBRL, formatSigned } from '../../core/money.js';
+import { formatBRL, formatUSD, formatSigned } from '../../core/money.js';
 import { formatShort, formatLong, formatDayMonth, relative, addDays } from '../../core/dates.js';
 import { projectBalance } from '../../core/projection.js';
 import { spendingAccountIds } from '../../core/budget.js';
@@ -153,12 +153,14 @@ function eventList(ctx, proj) {
   const def = ctx.state.settings.defaultAccountId;
   const accName = (id) => store.getAccount(id)?.name ?? 'conta excluída';
   // conta só aparece quando não é a dos gastos do dia; atraso sempre aparece
-  const sub = (e) => {
+  const base = (e) => {
     if (e.overdue) return `Atrasado, previsto para ${formatDayMonth(e.date, Number(ctx.today.slice(0, 4)))}`;
     if (e.originalDate && e.date !== e.originalDate) return `Data mudada, era ${formatDayMonth(e.originalDate, Number(ctx.today.slice(0, 4)))}`;
     if (e.accountId === def) return null;
     return e.kind === 'income' ? `Entra em ${accName(e.accountId)}` : `Sai de ${accName(e.accountId)}`;
   };
+  // conta em dólar: o valor da direita é em reais (pela cotação de agora); o cadastrado, em dólar, vem aqui
+  const sub = (e) => [base(e), e.usd != null ? formatUSD(e.usd) : null].filter(Boolean).join(', ') || null;
   return h('div', {}, [...groups].map(([date, evs]) => h('div', { class: 'day-group' },
     h('div', { class: 'day-head' }, h('strong', {}, formatLong(date)), h('span', {}, relative(ctx.today, date))),
     h('ul', { class: 'list' }, evs.map((e) => h('li', {}, h('button', { class: 'list-item', onclick: () => eventSheet(e) },

@@ -7,6 +7,7 @@
 
 import { addDays, diffDays, isValidISO, todayISO } from './dates.js';
 import { computeDailyBudget, spendingAccountIds, withDelta } from './budget.js';
+import { inBRL } from './fx.js';
 
 export const SAVINGS = {
   capBps: 1000, // teto: 10% do que entrou
@@ -63,7 +64,8 @@ export function savingsDestination(state) {
  * reason: 'ok' | 'none' | 'outside' | 'small' | 'no-room' | 'tight' | 'waiting' | 'no-balance'
  * limitedBy: 'cap' | 'floor' | 'balance' | null
  */
-export function suggestSaving(state, today, tx, floorInfo) {
+export function suggestSaving(raw, today, tx, floorInfo) {
+  const state = inBRL(raw); // receita em dólar: vale o que entrou em reais (tx.amount) e o saldo convertido
   const ids = spendingAccountIds(state);
   const received = tx && tx.type === 'income' && tx.amount > 0 ? tx.amount : 0;
   const cap = Math.floor((received * SAVINGS.capBps) / 10000);
@@ -120,7 +122,8 @@ function registeredOn(tx) {
  * cada uma já conta com as anteriores guardadas, então a soma das linhas cabe
  * e aceitar uma não muda as outras.
  */
-export function openSavings(state, today) {
+export function openSavings(raw, today) {
+  const state = inBRL(raw);
   if (state.settings?.savingsEnabled === false) return [];
   const ids = spendingAccountIds(state);
   const txs = state.transactions || [];

@@ -138,6 +138,8 @@ body.no-tabbar .main { padding-bottom: calc(var(--safe-b) + 16px); }
 .stat { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .stat-label { font-size: var(--fs-small); color: var(--muted); }
 .stat-value { font-size: 1.375rem; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+/* saldo em dólar: o mesmo valor em reais, logo abaixo */
+.stat-conv { font-size: var(--fs-title); font-weight: 600; font-variant-numeric: tabular-nums; color: var(--muted); }
 .stat.right { text-align: right; }
 
 /* etiqueta: nomeia um estado; neutra por padrão */
@@ -239,6 +241,9 @@ body.no-tabbar .main { padding-bottom: calc(var(--safe-b) + 16px); }
 .li-over { color: var(--muted); font-size: var(--fs-caption); }
 .li-value { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .li-end { display: flex; align-items: center; gap: 4px; flex: none; }
+/* saldo em dólar: o valor em dólar e, embaixo, em reais */
+.li-pair { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.li-pair-sub { color: var(--muted); font-size: var(--fs-small); font-weight: 500; }
 .chev { color: var(--placeholder); }
 .empty { color: var(--muted); font-size: var(--fs-small); padding: 16px 0; }
 .hint { color: var(--muted); font-size: var(--fs-small); text-align: center; padding: 20px 12px 4px; }
@@ -289,6 +294,9 @@ input:focus, select:focus { outline: none; border-color: var(--text); box-shadow
   color: var(--muted); font-weight: 600; pointer-events: none;
 }
 .money input { padding-left: 44px; font-variant-numeric: tabular-nums; }
+/* conta em dólar: o prefixo do campo de valor vira "US$" */
+.money[data-cur]::before { content: attr(data-cur); }
+.money[data-cur] input { padding-left: 56px; }
 .form-error { color: var(--neg); font-size: var(--fs-small); font-weight: 600; }
 input[aria-invalid="true"], select[aria-invalid="true"] { border-color: var(--neg); }
 input[aria-invalid="true"]:focus { box-shadow: 0 0 0 3px var(--neg-soft); }
@@ -490,6 +498,8 @@ body.no-scroll .toast { bottom: auto; top: calc(var(--view-top, 0px) + var(--saf
 .amount-display.empty { color: var(--surface-3); }
 .amount-display.income:not(.empty) { color: var(--pos); }
 .amount-hint { font-size: var(--fs-small); color: var(--muted); text-align: center; }
+/* lançamento em conta em dólar: o valor em reais, entre o número e a dica */
+.amount-conv { font-size: var(--fs-body); font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text); text-align: center; }
 .spend-opts { display: flex; flex-direction: column; gap: 10px; }
 .spend-opts .row { min-width: 0; }
 .spend-opts .row.gap-sm > input { flex: 1; min-width: 0; }

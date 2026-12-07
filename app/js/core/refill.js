@@ -4,6 +4,7 @@
 import { addDays, diffDays } from './dates.js';
 import { openEvents } from './schedule.js';
 import { ceilTo, floorTo } from './money.js';
+import { inBRL } from './fx.js';
 
 export const DEFAULT_REFILL = {
   thresholdDays: 3, // avisa quando a cobertura fica abaixo disso
@@ -32,7 +33,8 @@ function debitsByDay(state, today, to, accountId) {
  * Quantos dias o saldo da conta padrão aguenta gastando o orçamento diário,
  * descontando os compromissos debitados dela. Hoje conta só o restante do dia.
  */
-export function coverageDays(state, today, budget) {
+export function coverageDays(raw, today, budget) {
+  const state = inBRL(raw);
   const acc = account(state, state.settings?.defaultAccountId);
   if (!acc) return null;
   const daily = budget.dailyBudget;
@@ -59,7 +61,8 @@ export function coverageDays(state, today, budget) {
  * Se uma receita cair na conta padrão antes do fim do período, o período
  * termina na véspera da chegada dela.
  */
-export function suggestRefill(state, today, budget) {
+export function suggestRefill(input, today, budget) {
+  const state = inBRL(input); // conta em dólar entra pelo valor em reais; o resgate sugerido também é em reais
   const cfg = { ...DEFAULT_REFILL, ...(state.settings?.refill || {}) };
   const acc = account(state, state.settings?.defaultAccountId);
   const reserve = account(state, state.settings?.reserveAccountId);
@@ -109,7 +112,8 @@ export function suggestRefill(state, today, budget) {
  * Sugere aplicar o excedente da conta padrão na reserva quando ela tem bem
  * mais do que precisa para o período (o dobro ou mais).
  */
-export function suggestSurplus(state, today, budget) {
+export function suggestSurplus(raw, today, budget) {
+  const state = inBRL(raw);
   const cfg = { ...DEFAULT_REFILL, ...(state.settings?.refill || {}) };
   const acc = account(state, state.settings?.defaultAccountId);
   const reserve = account(state, state.settings?.reserveAccountId);

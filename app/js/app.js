@@ -5,6 +5,7 @@ import { suggestRefill, suggestSurplus } from './core/refill.js';
 import { openSavings } from './core/savings.js';
 import { afterSheetClosed, toast, fitText } from './ui/dom.js';
 import * as sync from './data/sync.js';
+import * as rates from './data/rates.js';
 import { conflictSheet } from './ui/backup.js';
 import { iconSVG } from './ui/icons.js';
 import { renderToday } from './ui/screens/today.js';
@@ -52,7 +53,21 @@ function buildContext(state) {
   return ctx;
 }
 
+/**
+ * A cotação do dólar muda sozinha, a qualquer momento. Refazer a tela nessa
+ * hora não pode atrapalhar quem está no meio de algo: com folha aberta, na
+ * tela de lançar ou com um campo em foco, a tela espera (`stale`) e é refeita
+ * no próximo minuto livre ou na próxima mudança de verdade.
+ */
+let stale = false;
+const canRender = () => !document.querySelector('.sheet') && !FULLSCREEN.has(main.dataset.route)
+  && !document.activeElement?.matches?.('input, textarea, select');
+function softRender() {
+  if (canRender()) render(); else stale = true;
+}
+
 function render() {
+  stale = false;
   const state = store.getState();
   const ctx = buildContext(state);
   let route = location.hash;
@@ -82,6 +97,7 @@ function render() {
 // Recalcula quando o dia vira (meia-noite em São Paulo) ou o app volta à frente.
 function checkDay() {
   if (todayISO() !== currentDay) render();
+  else if (stale && canRender()) render();
 }
 
 for (const a of tabbar.querySelectorAll('a[data-icon]')) a.insertAdjacentHTML('afterbegin', iconSVG(a.dataset.icon, a.classList.contains('tab-add') ? 28 : 24));
@@ -91,6 +107,10 @@ store.subscribe(render);
 sync.init({ onConflict: conflictSheet, onRemoteApplied: () => toast('Dados atualizados da nuvem') });
 // telas que mostram o estado do backup
 sync.onStatus(() => { if (['#/ajustes', '#/setup'].includes(main.dataset.route)) render(); });
+// cotação do dólar: os valores em reais acompanham; Ajustes mostra também o andamento da busca
+store.subscribeFx((fx, changed) => { if (changed || main.dataset.route === '#/ajustes') softRender(); });
+rates.onStatus(() => { if (main.dataset.route === '#/ajustes') softRender(); });
+rates.init();
 window.addEventListener('hashchange', render);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) checkDay(); });
 setInterval(checkDay, 60 * 1000);

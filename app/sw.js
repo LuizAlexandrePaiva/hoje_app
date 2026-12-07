@@ -1,7 +1,7 @@
 // Service worker: cache-first para os arquivos do app (funciona 100% offline
 // depois da primeira visita). Ao publicar mudanças, aumente CACHE_VERSION.
 
-const CACHE_VERSION = '2.1.0';
+const CACHE_VERSION = '2.2.0';
 const CACHE = `hoje-${CACHE_VERSION}`;
 
 const APP_FILES = [
@@ -26,14 +26,18 @@ const APP_FILES = [
   './js/core/refill.js',
   './js/core/savings.js',
   './js/core/projection.js',
+  './js/core/fx.js',
+  './js/core/rates.js',
   './js/data/ledger.js',
   './js/data/store.js',
   './js/data/sync.js',
+  './js/data/rates.js',
   './js/core/vault.js',
   './js/ui/backup.js',
   './js/ui/dom.js',
   './js/ui/viewport.js',
   './js/ui/icons.js',
+  './js/ui/currency.js',
   './js/ui/editors.js',
   './js/ui/screens/today.js',
   './js/ui/screens/spend.js',

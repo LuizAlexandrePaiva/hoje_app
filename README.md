@@ -26,6 +26,7 @@ PWA de finanças pessoais com orçamento diário dinâmico, offline e com backup
 - [Design](#design)
 - [Como o orçamento é calculado](#como-o-orçamento-é-calculado)
 - [Como a poupança é sugerida](#como-a-poupança-é-sugerida)
+- [Contas em dólar](#contas-em-dólar)
 - [Privacidade e backup](#privacidade-e-backup)
 - [Arquitetura](#arquitetura)
 - [Começando](#começando)
@@ -46,8 +47,8 @@ O app foi feito para uso com uma mão no celular: um número grande, o botão de
 | **Plataforma** | PWA instalável (Android e iOS), funciona 100% offline |
 | **Stack** | HTML, CSS e JavaScript puros, sem framework e sem etapa de build |
 | **Dados** | No aparelho (localStorage), com backup opcional criptografado na nuvem |
-| **Servidor** | Uma única função no Netlify, que guarda só texto cifrado |
-| **Idioma e moeda** | pt-BR, R$, datas no fuso `America/Sao_Paulo` |
+| **Servidor** | Duas funções no Netlify: uma guarda o backup, só em texto cifrado; a outra repassa a cotação do dólar |
+| **Idioma e moeda** | pt-BR, R$ (contas de gasto também podem ser em dólar), datas no fuso `America/Sao_Paulo` |
 
 ## Funcionalidades
 
@@ -58,6 +59,7 @@ O app foi feito para uso com uma mão no celular: um número grande, o botão de
 - **Confirmação de entradas e saídas:** receitas, contas e aportes só mexem no saldo quando você confirma. Dá para confirmar antes da data, mudar a data de uma ocorrência ou marcar que não aconteceu.
 - **Linha do tempo:** uma única linha, em SVG próprio, com o saldo previsto se você gastar o limite de cada dia, até um mês depois do próximo salário. O limite de cada dia futuro é refeito pela mesma conta que o app fará no dia. Tocar no gráfico mostra o saldo e os eventos de cada dia; abaixo fica a lista cronológica do que está por vir.
 - **Contas:** saldos, uso de cada conta (gastos do dia, reserva ou nenhum), ajuste manual para conferir com o banco, transferências (que não contam como gasto) e movimentações agrupadas por dia.
+- **Contas em dólar:** uma conta de gasto pode guardar o saldo em US$. Você digita em dólar e o valor em reais aparece sempre ao lado, pela cotação que o app busca sozinho. O que resta para gastar continua em reais, com o dólar já convertido. Receitas, despesas fixas, gastos e transferências dessas contas também são em dólar.
 - **Fatura de cartão:** uma despesa fixa marcada como cartão ganha uma fatura por mês, com os gastos discriminados (nome, valor e, se quiser, o dia da compra), todos editáveis. Ao salvar ou fechar um gasto, o app volta para a fatura com ele à vista. Fica na aba Contas, em Cartões. Os gastos não saem do saldo; só o pagamento da fatura sai.
 - **Poupança sugerida:** a cada receita, o app calcula quanto dá para guardar, até 10% do que entrou, sem apertar os seus dias. Guardar é registrar uma transferência para uma conta de meta, fora do limite.
 - **Metas:** progresso, prazo e aportes planejados.
@@ -128,6 +130,30 @@ sugestão = o maior valor em reais inteiros, até o teto e até o saldo da conta
 
 Nada é sugerido quando o limite está zerado ou abaixo do piso, nem quando o valor ficaria abaixo de R$ 10 ou de 1% da receita. Guardar é registrar uma transferência para uma conta de meta, que fica fora do limite. O limite só muda quando você aceita. Em meses normais a sugestão chega a 10%; em meses apertados, encolhe ou some.
 
+## Contas em dólar
+
+Uma conta de gasto pode ser em dólar ([`app/js/core/fx.js`](app/js/core/fx.js)). A moeda é escolhida ao criar a conta e não muda depois. Cartão de crédito e contas de meta são sempre em reais.
+
+| O quê | Como fica |
+|---|---|
+| **Saldo** | Guardado em dólar. Em toda tela aparece com o valor em reais ao lado |
+| **Limite do dia** | O saldo e os compromissos em dólar entram convertidos pela cotação cheia do momento, sem desconto. Quando a cotação muda, o limite muda junto |
+| **Receita e despesa fixa** | Na conta em dólar, o valor cadastrado é em dólar. Fatura de cartão não pode sair de conta em dólar |
+| **Gasto e receita lançados** | Digitados em dólar. O lançamento guarda os dólares e os reais daquele momento: o gasto de hoje não muda de valor se o dólar mudar depois |
+| **Transferência entre moedas** | Tem "valor que sai" e "valor que chega". O app preenche pela cotação e você corrige pelo que o banco usou |
+| **Sem cotação** | Na primeira vez sem internet, as contas em dólar ficam fora do limite e o app avisa. Depois disso vale a última cotação guardada no aparelho |
+
+**De onde vem a cotação** ([`app/js/core/rates.js`](app/js/core/rates.js)): a função `/api/cambio` consulta as fontes públicas nesta ordem e devolve a primeira que responder.
+
+1. **AwesomeAPI**: dólar comercial durante o pregão. Recusa chamadas sem chave vindas de servidores de nuvem; com a variável `AWESOMEAPI_KEY` no Netlify (chave gratuita), a função passa a recebê-la.
+2. **Banco Central, PTAX** (Olinda): boletins de abertura, intermediários e fechamento de cada dia útil. Vale o fechamento, quando já saiu.
+3. **Banco Central, série 10813**: o mesmo fechamento, por outro endereço.
+4. **Frankfurter**, com os dados do Banco Central: o fechamento servido por terceiros.
+
+Se a função não trouxer a cotação do pregão, o app tenta a AwesomeAPI direto do aparelho; se a função falhar, pergunta direto ao Banco Central. A busca acontece ao abrir o app, quando ele volta para a frente, quando a internet volta e a cada 5 minutos. Vale sempre o preço de compra (quanto se recebe em reais por um dólar). Em Ajustes dá para atualizar na hora ou digitar a cotação.
+
+No cenário de teste, o limite de R$ 169,93 passa a R$ 216,65 com uma conta de US$ 400 e o dólar a R$ 5,50 (R$ 2.200). O ganho não é R$ 2.200 dividido pelos dias até o salário porque, com mais saldo, o dia mais apertado dos 12 meses passa a ser outro.
+
 ## Privacidade e backup
 
 Os dados ficam no aparelho. O backup na nuvem é opcional e foi desenhado para que o servidor nunca consiga ler as informações.
@@ -165,6 +191,8 @@ hoje_app/
 │       │   ├── savings.js       sugestão de poupança a cada receita
 │       │   ├── invoice.js       fatura de cartão (resumo e validação)
 │       │   ├── refill.js        cobertura e sugestão de resgate
+│       │   ├── fx.js            contas em dólar: cotação e conversão para reais
+│       │   ├── rates.js         fontes da cotação e leitura de cada resposta
 │       │   ├── schedule.js      recorrências, pendências e datas mudadas
 │       │   ├── businessDays.js  Páscoa, feriados e Nº dia útil
 │       │   ├── projection.js    saldo previsto dia a dia (linha do tempo)
@@ -175,7 +203,9 @@ hoje_app/
 │       └── ui/                  componentes, formulários e telas
 ├── netlify/
 │   ├── functions/sync.mjs       função /api/sync
-│   └── lib/sync-core.mjs        API do backup, independente do Netlify
+│   ├── functions/cambio.mjs     função /api/cambio
+│   ├── lib/sync-core.mjs        API do backup, independente do Netlify
+│   └── lib/cambio-core.mjs      busca da cotação do dólar, independente do Netlify
 ├── tests/                       testes (node --test)
 ├── tools/gen-icons.py           gera os ícones PNG
 └── netlify.toml
@@ -187,7 +217,7 @@ hoje_app/
 - A interface é renderizada a partir do estado a cada mudança, sem framework.
 - Formulários abrem em folhas na parte de baixo da tela. No iPhone o teclado cobre a página sem encolhê-la, então [`app/js/ui/viewport.js`](app/js/ui/viewport.js) mede a área que continua à vista e a folha se encaixa nela, acima do teclado. O foco é feito dentro do toque (só assim o iPhone abre o teclado) e com `preventScroll` (sem isso o Safari empurra a página para centralizar o campo).
 - Campos de texto livre não usam `autocomplete="off"` nem `<datalist>`: no iPhone o primeiro desliga as previsões do teclado e o segundo toma o lugar das sugestões de palavras.
-- O servidor é mínimo e não conhece o conteúdo dos dados.
+- O servidor é mínimo e não conhece o conteúdo dos dados. A função da cotação não recebe nada do app: só repassa um número público.
 
 ## Começando
 
@@ -208,7 +238,7 @@ O service worker funciona em `localhost` sem HTTPS. O comando `npm start` serve 
 npm test
 ```
 
-São 137 testes com o executor nativo do Node, sem dependências externas.
+São 183 testes com o executor nativo do Node, sem dependências externas.
 
 | Arquivo | Cobertura |
 |---|---|
@@ -221,6 +251,10 @@ São 137 testes com o executor nativo do Node, sem dependências externas.
 | `tests/schedule.test.js` | Recorrências, receitas únicas, pendências e ocorrências com data mudada |
 | `tests/money.test.js` | Leitura e formatação de valores em pt-BR |
 | `tests/store.test.js` | Receitas lançadas na hora, nome e renomeação de lançamentos, uso das contas |
+| `tests/fx.test.js` | Cotação e conversão: arredondamento, cotação inválida, estado em reais e valores de cada lado de um lançamento |
+| `tests/usd.test.js` | Limite, resgate, poupança e agenda com conta em dólar, comparados com o cenário equivalente em reais |
+| `tests/store-usd.test.js` | Gasto, receita, transferência, ajuste e confirmação em conta em dólar; moeda fixa; cartão recusado |
+| `tests/rates.test.js` | Leitura de cada fonte da cotação, ordem das fontes, dado velho e a função `/api/cambio` |
 | `tests/vault.test.js` | Código de recuperação, derivação de chaves, cifra e adulteração |
 | `tests/sync-core.test.js` | API do backup: revisões, conflitos, corrida entre aparelhos e validação |
 
@@ -228,11 +262,13 @@ Os testes usam um cenário fictício ([`tests/fixtures.js`](tests/fixtures.js)) 
 
 ## Deploy no Netlify
 
-O [`netlify.toml`](netlify.toml) já define tudo: publica a pasta `app/`, cria a função `/api/sync` e envia o `sw.js` sem cache. O Netlify Blobs é ativado automaticamente para a função.
+O [`netlify.toml`](netlify.toml) já define tudo: publica a pasta `app/`, cria as funções `/api/sync` e `/api/cambio` e envia o `sw.js` sem cache. O Netlify Blobs é ativado automaticamente para a função do backup.
 
 1. Em [app.netlify.com](https://app.netlify.com), escolha **Add new project → Import an existing project → GitHub**.
 2. Selecione o repositório e a branch `main`. Deixe o comando de build vazio; a pasta publicada vem do `netlify.toml`.
 3. Clique em **Deploy**. Cada `git push` na `main` publica uma nova versão.
+
+**Cotação do pregão (opcional):** sem configuração nenhuma, a cotação vem do Banco Central, que publica boletins até as 13h de cada dia útil. Para acompanhar o dólar comercial ao longo do dia, crie uma chave gratuita em [awesomeapi.com.br](https://awesomeapi.com.br) e guarde-a em *Project configuration → Environment variables* com o nome `AWESOMEAPI_KEY`.
 
 Para esconder a barra de colaboração do Netlify, desative o **Netlify Drawer** em *Project configuration → Developer settings → Collaboration tools*.
 
@@ -261,7 +297,8 @@ Abra o app uma vez com internet; depois disso ele funciona offline. Use sempre o
 ## Limitações conhecidas
 
 - Considera apenas feriados nacionais; feriados estaduais, municipais e pontos facultativos (como o Carnaval) não entram na contagem de dias úteis.
-- Uma única moeda (R$) e um único usuário por backup.
+- Um único usuário por backup. Moedas: real e dólar; metas e cartão só em reais.
+- Contas em dólar: a conversão usa a cotação comercial, sem IOF nem a margem do banco. Um aparelho com versão anterior à 2.2.0 não entende contas em dólar e leria o saldo em dólar como reais: atualize todos os aparelhos antes de criar a primeira.
 - No iPhone, o Safari e o app instalado não compartilham dados automaticamente; a sincronização entre eles depende do backup na nuvem.
 - Recorrências são mensais; despesas semanais ou anuais precisam ser lançadas como exceções ou gastos avulsos.
 - O limite olha 12 meses à frente e confia nas receitas e despesas fixas cadastradas. Se as despesas fixas passam das receitas no período, o app mostra "Sem folga" desde já. Meses futuros usam o valor cadastrado de cada despesa fixa, ou o valor diferente daquele mês, se houver.

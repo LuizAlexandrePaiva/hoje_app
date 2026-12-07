@@ -7,9 +7,13 @@
 //    não confirmados contam como de hoje.
 // 4. Receita que ainda não foi confirmada entra no limite, mas não libera
 //    gasto: até a confirmação, "resta para gastar" é o que caberia sem ela.
+// 5. Tudo em reais: saldo, receita e despesa de conta em dólar entram
+//    convertidos pela cotação guardada (core/fx.js). Gasto já lançado em dólar
+//    vale os reais do momento do lançamento.
 
 import { addDays, diffDays } from './dates.js';
 import { openEvents, flowInto } from './schedule.js';
+import { inBRL } from './fx.js';
 
 /** Até onde o limite olha. */
 export const LOOKAHEAD_DAYS = 365;
@@ -100,7 +104,8 @@ export function lookDaysFor(day, cycleEnd, lastIncomeDate) {
   return diffDays(day, end) + 1;
 }
 
-export function computeDailyBudget(state, today) {
+export function computeDailyBudget(raw, today) {
+  const state = inBRL(raw);
   const ids = spendingAccountIds(state);
   const spendableNow = (state.accounts || [])
     .filter((a) => ids.has(a.id))
@@ -170,7 +175,11 @@ export function computeTomorrowBudget(state, today) {
   return computeDailyBudget(state, addDays(today, 1));
 }
 
-/** O estado se `cents` entrassem agora na conta (negativo: saíssem). Não muta. */
-export function withDelta(state, accountId, cents) {
+/**
+ * O estado se `cents` (em reais) entrassem agora na conta (negativo: saíssem).
+ * Não muta. O estado volta com os saldos em reais (ver `inBRL`).
+ */
+export function withDelta(raw, accountId, cents) {
+  const state = inBRL(raw);
   return { ...state, accounts: state.accounts.map((a) => (a.id === accountId ? { ...a, balance: a.balance + cents } : a)) };
 }

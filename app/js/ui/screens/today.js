@@ -3,11 +3,12 @@
 import { h, sheet, amount } from '../dom.js';
 import { icon } from '../icons.js';
 import * as store from '../../data/store.js';
-import { formatBRL, formatBRLShort, formatSigned, formatPercent } from '../../core/money.js';
+import { formatBRL, formatBRLShort, formatUSD, formatUSDShort, formatSigned, formatPercent } from '../../core/money.js';
 import { formatHeader, formatDayMonth, relative, addDays, TIME_ZONE } from '../../core/dates.js';
 import { openEvents, pendingConfirmations } from '../../core/schedule.js';
 import { confirmOccurrenceSheet, transferSheet, eventSheet, transactionSheet, savingSheet, TX_LABEL } from '../editors.js';
 import { backupBanner } from '../backup.js';
+import { balanceText, balanceValue, usdNote, noRateCard } from '../currency.js';
 
 const timeFmt = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: TIME_ZONE });
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -125,7 +126,7 @@ function pendingCard(ctx) {
         h('span', { class: 'dot warn', 'aria-hidden': 'true' }),
         h('span', { class: 'li-main' },
           h('span', { class: 'li-title' }, e.name),
-          h('span', { class: 'li-sub' }, `${formatBRLShort(e.amount)}, ${e.overdue ? `previsto para ${dayLabel(e.date, ctx.today)}` : 'previsto para hoje'}`)),
+          h('span', { class: 'li-sub' }, `${e.usd != null ? `${formatUSDShort(e.usd)} (${formatBRLShort(e.amount)})` : formatBRLShort(e.amount)}, ${e.overdue ? `previsto para ${dayLabel(e.date, ctx.today)}` : 'previsto para hoje'}`)),
         h('button', { class: 'btn small tonal-warn', 'aria-label': `Confirmar ${e.name}`, onclick: () => confirmOccurrenceSheet(e) }, 'Confirmar')))),
   ];
 }
@@ -169,7 +170,7 @@ function accountCard(ctx) {
         icon('alert', { size: 22 }),
         h('span', { class: 'li-main' },
           h('span', { class: 'li-title' }, 'Hora de resgatar'),
-          h('span', { class: 'li-sub' }, `${acc.name} tem ${formatBRL(acc.balance)}${cov ? `. ${cov}.` : '.'}`))),
+          h('span', { class: 'li-sub' }, `${acc.name} tem ${balanceText(acc, state)}${cov ? `. ${cov}.` : '.'}`))),
       h('button', { class: 'btn warn block', onclick: () => refillSheet(ctx) }, icon('transfer', { size: 20 }), `Resgatar ${formatBRLShort(refill.amount)}`),
       h('p', { class: 'caption center' }, `De ${reserve?.name}, para cobrir ${span}`));
   }
@@ -178,7 +179,7 @@ function accountCard(ctx) {
       h('span', { class: 'li-main' },
         h('span', { class: 'li-title' }, acc.name),
         cov && h('span', { class: 'li-sub' }, cov)),
-      h('span', { class: `li-value ${acc.balance < 0 ? 'neg' : ''}` }, formatBRL(acc.balance))),
+      h('span', { class: 'li-value' }, balanceValue(acc, state))),
     surplus && h('div', { class: 'row-item' },
       h('span', { class: 'li-main' },
         h('span', { class: 'li-title pos' }, 'Dinheiro sobrando'),
@@ -198,7 +199,7 @@ function nextIncome(ctx) {
       h('span', { class: 'li-main' },
         h('span', { class: 'li-over' }, 'Próxima receita'),
         h('span', { class: 'li-title' }, next.name),
-        h('span', { class: 'li-sub' }, relative(ctx.today, next.date))),
+        h('span', { class: 'li-sub' }, next.usd != null ? `${relative(ctx.today, next.date)}, ${formatUSD(next.usd)}` : relative(ctx.today, next.date))),
       h('span', { class: 'li-end' },
         h('span', { class: 'li-value pos' }, formatSigned(next.amount, 1, { short: true })),
         icon('chevron', { size: 18, cls: 'chev' }))));
@@ -208,7 +209,8 @@ function todayEntries(ctx) {
   const list = ctx.state.transactions.filter((t) => (t.type === 'spend' || t.type === 'income') && t.date === ctx.today).reverse();
   if (!list.length) return h('p', { class: 'hint' }, 'Nenhum lançamento hoje. Toque em + para lançar um gasto ou uma receita.');
   const def = ctx.state.settings.defaultAccountId;
-  const sub = (t) => [t.createdAt && timeFmt.format(new Date(t.createdAt)), (t.from || t.to) !== def && store.getAccount(t.from || t.to)?.name].filter(Boolean).join(', ');
+  // o valor da direita é sempre em reais; gasto em conta em dólar mostra o dólar no detalhe
+  const sub = (t) => [usdNote(t), t.createdAt && timeFmt.format(new Date(t.createdAt)), (t.from || t.to) !== def && store.getAccount(t.from || t.to)?.name].filter(Boolean).join(', ');
   return [
     h('h2', { class: 'section-label' }, 'Lançamentos de hoje'),
     h('section', { class: 'card flush' },
@@ -229,6 +231,7 @@ export function renderToday(ctx) {
       h('div', { class: 'titles' }, h('h1', {}, 'Hoje'), h('p', { class: 'sub' }, formatHeader(ctx.today))),
       h('button', { class: 'icon-btn', 'aria-label': 'Ajustes', onclick: () => ctx.navigate('#/ajustes') }, icon('sliders', { size: 24 }))),
     hero(ctx),
+    noRateCard(ctx),
     accountCard(ctx),
     pendingCard(ctx),
     savingCard(ctx),
