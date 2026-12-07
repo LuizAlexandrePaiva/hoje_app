@@ -97,18 +97,22 @@ test('legsFor: valor em reais congelado e os centavos de dólar de cada lado', (
   // só reais: nada muda
   assert.deepEqual(legsFor({ amount: 5000, rate: RATE, hasTo: false }), { amount: 5000 });
   // gasto em dólar (só origem)
-  assert.deepEqual(legsFor({ fromUSD: true, hasTo: false, amount: 1000, rate: RATE }), { amount: 5500, usd: { from: 1000 } });
+  assert.deepEqual(legsFor({ fromUSD: true, hasTo: false, amount: 1000, rate: RATE }), { amount: 5500, usd: { from: 1000 }, usdRate: RATE });
   // receita ou ajuste em dólar (só destino)
-  assert.deepEqual(legsFor({ toUSD: true, hasFrom: false, amount: 30000, rate: RATE }), { amount: 165000, usd: { to: 30000 } });
-  assert.deepEqual(legsFor({ toUSD: true, hasFrom: false, amount: -200, rate: RATE }), { amount: -1100, usd: { to: -200 } });
+  assert.deepEqual(legsFor({ toUSD: true, hasFrom: false, amount: 30000, rate: RATE }), { amount: 165000, usd: { to: 30000 }, usdRate: RATE });
+  assert.deepEqual(legsFor({ toUSD: true, hasFrom: false, amount: -200, rate: RATE }), { amount: -1100, usd: { to: -200 }, usdRate: RATE });
   // dólar → dólar
-  assert.deepEqual(legsFor({ fromUSD: true, toUSD: true, amount: 1000, rate: RATE }), { amount: 5500, usd: { from: 1000, to: 1000 } });
+  assert.deepEqual(legsFor({ fromUSD: true, toUSD: true, amount: 1000, rate: RATE }), { amount: 5500, usd: { from: 1000, to: 1000 }, usdRate: RATE });
   // dólar → real: os reais são o que chegou (informado) ou a conversão
   assert.deepEqual(legsFor({ fromUSD: true, amount: 10000, received: 54000, rate: RATE }), { amount: 54000, usd: { from: 10000 } });
-  assert.deepEqual(legsFor({ fromUSD: true, amount: 10000, rate: RATE }), { amount: 55000, usd: { from: 10000 } });
+  assert.deepEqual(legsFor({ fromUSD: true, amount: 10000, rate: RATE }), { amount: 55000, usd: { from: 10000 }, usdRate: RATE });
+  // valor que chegou informado, mas igual ao da cotação (o app preencheu): a cotação fica registrada
+  assert.deepEqual(legsFor({ fromUSD: true, amount: 10000, received: 55000, rate: RATE }), { amount: 55000, usd: { from: 10000 }, usdRate: RATE });
+  // resgate de R$ 1.150 saindo de dólar a 5,4321: US$ 211,70 valem R$ 1.149,98, e ainda é a cotação guardada
+  assert.deepEqual(legsFor({ fromUSD: true, amount: 21170, received: 115000, rate: 54321 }), { amount: 115000, usd: { from: 21170 }, usdRate: 54321 });
   // real → dólar: os reais são o que saiu
   assert.deepEqual(legsFor({ toUSD: true, amount: 55000, received: 9900, rate: RATE }), { amount: 55000, usd: { to: 9900 } });
-  assert.deepEqual(legsFor({ toUSD: true, amount: 55000, rate: RATE }), { amount: 55000, usd: { to: 10000 } });
+  assert.deepEqual(legsFor({ toUSD: true, amount: 55000, rate: RATE }), { amount: 55000, usd: { to: 10000 }, usdRate: RATE });
 });
 
 test('sem cotação: lançamento em dólar é recusado, menos a troca com os dois valores informados', () => {
@@ -122,7 +126,7 @@ test('sem cotação: lançamento em dólar é recusado, menos a troca com os doi
 
 test('legsFromBRL: valor em reais saindo de conta em dólar', () => {
   assert.deepEqual(legsFromBRL({ fromUSD: false, amount: 10000, rate: RATE }), { amount: 10000 });
-  assert.deepEqual(legsFromBRL({ fromUSD: true, amount: 11000, rate: RATE }), { amount: 11000, usd: { from: 2000 } });
+  assert.deepEqual(legsFromBRL({ fromUSD: true, amount: 11000, rate: RATE }), { amount: 11000, usd: { from: 2000 }, usdRate: RATE });
 });
 
 test('validLegs', () => {

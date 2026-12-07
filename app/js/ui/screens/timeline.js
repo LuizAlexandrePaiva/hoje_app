@@ -3,6 +3,7 @@
 import { h, svg, amountParts } from '../dom.js';
 import { icon } from '../icons.js';
 import { formatBRL, formatUSD, formatSigned } from '../../core/money.js';
+import { noRate, noRateCard } from '../currency.js';
 import { formatShort, formatLong, formatDayMonth, relative, addDays } from '../../core/dates.js';
 import { projectBalance } from '../../core/projection.js';
 import { spendingAccountIds } from '../../core/budget.js';
@@ -166,7 +167,9 @@ function eventList(ctx, proj) {
     h('ul', { class: 'list' }, evs.map((e) => h('li', {}, h('button', { class: 'list-item', onclick: () => eventSheet(e) },
       h('span', { class: 'li-main' }, h('span', { class: 'li-title' }, e.name), sub(e) && h('span', { class: `li-sub ${e.overdue ? 'warn-text' : ''}` }, sub(e))),
       h('span', { class: 'li-end' },
-        h('span', { class: `li-value ${e.kind === 'income' ? 'pos' : ''}` }, formatSigned(e.amount, e.kind === 'income' ? 1 : -1, { short: true })),
+        // conta em dólar sem cotação: não há reais para mostrar (o dólar está no detalhe)
+        noRate(e, ctx.state) ? h('span', { class: 'li-value muted' }, 'sem cotação')
+          : h('span', { class: `li-value ${e.kind === 'income' ? 'pos' : ''}` }, formatSigned(e.amount, e.kind === 'income' ? 1 : -1, { short: true })),
         icon('chevron', { size: 18, cls: 'chev' })))))))));
 }
 
@@ -178,6 +181,7 @@ export function renderTimeline(ctx) {
       h('div', { class: 'titles' },
         h('h1', {}, 'Linha do tempo'),
         h('p', { class: 'sub' }, 'Saldo previsto, gastando o limite de cada dia'))),
+    noRateCard(ctx),
     h('section', { class: 'card chart-card' }, c.readout, c.chart, c.note),
     h('h2', { class: 'section-label' }, 'Próximos eventos'),
     h('section', { class: 'card flush' }, eventList(ctx, proj),

@@ -210,6 +210,13 @@ export function renderSpend(ctx) {
     else if (e.key === 'Enter') save();
   };
   document.addEventListener('keydown', onKey);
+  // esta tela não é refeita quando a cotação muda (há um valor sendo digitado):
+  // ela mesma refaz o limite e a linha em reais, para mostrar o que vai ser gravado
+  const offFx = store.subscribeFx(() => {
+    if (!document.body.contains(pad)) return offFx();
+    ctx.budget = computeDailyBudget(store.getState(), ctx.today);
+    update();
+  });
 
   update();
   return h('div', { class: 'screen spend' },

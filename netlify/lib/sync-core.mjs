@@ -23,7 +23,8 @@ function json(status, body) {
 }
 
 function validEnvelope(d) {
-  return d && d.v === 1 && (d.z === 0 || d.z === 1)
+  // formato 2: mesmo envelope, usado quando o conteúdo tem conta em dólar (ver app/js/core/vault.js)
+  return d && (d.v === 1 || d.v === 2) && (d.z === 0 || d.z === 1)
     && typeof d.iv === 'string' && B64_RE.test(d.iv)
     && typeof d.ct === 'string' && B64_RE.test(d.ct)
     && typeof d.updatedAt === 'string' && d.updatedAt.length <= 40;

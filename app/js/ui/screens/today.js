@@ -8,7 +8,8 @@ import { formatHeader, formatDayMonth, relative, addDays, TIME_ZONE } from '../.
 import { openEvents, pendingConfirmations } from '../../core/schedule.js';
 import { confirmOccurrenceSheet, transferSheet, eventSheet, transactionSheet, savingSheet, TX_LABEL } from '../editors.js';
 import { backupBanner } from '../backup.js';
-import { balanceText, balanceValue, usdNote, noRateCard } from '../currency.js';
+import { balanceText, balanceValue, usdNote, noRateCard, noRate } from '../currency.js';
+import { isUSD, rateOf } from '../../core/fx.js';
 
 const timeFmt = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: TIME_ZONE });
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -126,7 +127,7 @@ function pendingCard(ctx) {
         h('span', { class: 'dot warn', 'aria-hidden': 'true' }),
         h('span', { class: 'li-main' },
           h('span', { class: 'li-title' }, e.name),
-          h('span', { class: 'li-sub' }, `${e.usd != null ? `${formatUSDShort(e.usd)} (${formatBRLShort(e.amount)})` : formatBRLShort(e.amount)}, ${e.overdue ? `previsto para ${dayLabel(e.date, ctx.today)}` : 'previsto para hoje'}`)),
+          h('span', { class: 'li-sub' }, `${e.usd != null ? `${formatUSDShort(e.usd)} (${noRate(e, ctx.state) ? 'sem cotação' : formatBRLShort(e.amount)})` : formatBRLShort(e.amount)}, ${e.overdue ? `previsto para ${dayLabel(e.date, ctx.today)}` : 'previsto para hoje'}`)),
         h('button', { class: 'btn small tonal-warn', 'aria-label': `Confirmar ${e.name}`, onclick: () => confirmOccurrenceSheet(e) }, 'Confirmar')))),
   ];
 }
@@ -163,7 +164,10 @@ function accountCard(ctx) {
   if (!acc) return null;
   const reserve = store.getAccount(refill.fromAccountId);
   const cov = coverageText(refill.coverage);
-  if (refill.show) {
+  // sem cotação, conta em dólar vale zero na conta do resgate: a sugestão sairia errada.
+  // O aviso "Sem cotação do dólar" já está na tela; aqui fica só o saldo.
+  const blind = !rateOf(state) && (isUSD(acc) || isUSD(reserve));
+  if (refill.show && !blind) {
     const span = refill.cutByIncome ? `até ${refill.cutByIncome.name} cair` : plural(refill.periodDays, 'dia', 'dias');
     return h('section', { class: 'card alert' },
       h('div', { class: 'alert-head' },
@@ -178,7 +182,7 @@ function accountCard(ctx) {
     h('div', { class: 'row-item' },
       h('span', { class: 'li-main' },
         h('span', { class: 'li-title' }, acc.name),
-        cov && h('span', { class: 'li-sub' }, cov)),
+        cov && !blind && h('span', { class: 'li-sub' }, cov)),
       h('span', { class: 'li-value' }, balanceValue(acc, state))),
     surplus && h('div', { class: 'row-item' },
       h('span', { class: 'li-main' },
@@ -201,7 +205,8 @@ function nextIncome(ctx) {
         h('span', { class: 'li-title' }, next.name),
         h('span', { class: 'li-sub' }, next.usd != null ? `${relative(ctx.today, next.date)}, ${formatUSD(next.usd)}` : relative(ctx.today, next.date))),
       h('span', { class: 'li-end' },
-        h('span', { class: 'li-value pos' }, formatSigned(next.amount, 1, { short: true })),
+        // sem cotação não há reais para mostrar: o dólar já está no detalhe
+        h('span', { class: `li-value ${noRate(next, ctx.state) ? 'muted' : 'pos'}` }, noRate(next, ctx.state) ? 'sem cotação' : formatSigned(next.amount, 1, { short: true })),
         icon('chevron', { size: 18, cls: 'chev' }))));
 }
 

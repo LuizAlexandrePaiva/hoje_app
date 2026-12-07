@@ -5,6 +5,7 @@
 
 import { generateCode, normalizeCode, deriveKeys, encrypt, decrypt } from '../core/vault.js';
 import * as store from './store.js';
+import { hasUSD } from '../core/fx.js';
 
 const CFG_KEY = 'hoje:sync';
 const API = '/api/sync';
@@ -111,7 +112,8 @@ async function push() {
   try {
     const { id, key } = await getKeys();
     for (let attempt = 0; attempt < 2; attempt++) {
-      const data = await encrypt(store.getState(), key);
+      // com conta em dólar o envelope sai no formato 2, que versões antigas do app recusam
+      const data = await encrypt(store.getState(), key, { v: hasUSD(store.getState()) ? 2 : 1 });
       const r = await api('PUT', id, { body: { data, baseRev: cfg.rev || 0 } });
       if (r.status === 200) {
         cfg.rev = r.data.rev;

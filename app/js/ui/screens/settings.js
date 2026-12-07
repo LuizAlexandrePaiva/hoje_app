@@ -100,6 +100,10 @@ function savingsSettings(ctx) {
  * Cotação do dólar (só aparece quando há conta em dólar): o valor em uso, de
  * quando é, o botão de buscar agora e, se a busca não chegar, o campo para digitar.
  */
+// o que está sendo digitado em "Digitar a cotação": a tela é refeita quando a busca
+// automática termina, e o campo não pode voltar vazio por causa disso
+let rateDraft = '';
+
 function dollarSettings(ctx) {
   const { state } = ctx;
   const fx = state.fx;
@@ -122,11 +126,16 @@ function dollarSettings(ctx) {
     const typed = parseRate(input.value);
     if (!typed) return fail(err, 'Use o valor de um dólar em reais, como 5,43.', input);
     fail(err, '');
+    rateDraft = '';
+    // com o foco no campo a tela não seria refeita e continuaria mostrando a cotação antiga
+    input.blur();
     rates.setManual(typed);
     toast(`Dólar a ${formatRate(typed)}`);
   };
+  input.value = rateDraft;
+  input.addEventListener('input', () => { rateDraft = input.value; });
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); useTyped(); } });
-  const manual = h('details', { class: 'more', open: !rate || undefined },
+  const manual = h('details', { class: 'more', open: !rate || !!rateDraft || undefined },
     h('summary', {}, 'Digitar a cotação'),
     h('div', {},
       inlineField('Um dólar em reais', input, 'Use se a busca automática não chegar.', { unit: 'R$', prefix: true }),

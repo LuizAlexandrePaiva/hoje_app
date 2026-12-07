@@ -108,7 +108,11 @@ sync.init({ onConflict: conflictSheet, onRemoteApplied: () => toast('Dados atual
 // telas que mostram o estado do backup
 sync.onStatus(() => { if (['#/ajustes', '#/setup'].includes(main.dataset.route)) render(); });
 // cotação do dólar: os valores em reais acompanham; Ajustes mostra também o andamento da busca
-store.subscribeFx((fx, changed) => { if (changed || main.dataset.route === '#/ajustes') softRender(); });
+// (Contas e Ajustes mostram também a hora da cotação, que muda mesmo com o valor igual)
+store.subscribeFx((fx, changed) => { if (changed || ['#/ajustes', '#/contas'].includes(main.dataset.route)) softRender(); });
+// tela que esperou uma folha fechar para ser refeita: fechar folha passa pelo "voltar".
+// A pausa deixa a folha de origem reabrir e o toque em curso terminar.
+window.addEventListener('popstate', () => setTimeout(() => { if (stale && canRender()) render(); }, 300));
 rates.onStatus(() => { if (main.dataset.route === '#/ajustes') softRender(); });
 rates.init();
 window.addEventListener('hashchange', render);

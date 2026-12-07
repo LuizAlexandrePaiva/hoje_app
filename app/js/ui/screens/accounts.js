@@ -8,7 +8,7 @@ import { formatLong, addDays, relative, TIME_ZONE } from '../../core/dates.js';
 import { currentInvoices } from '../../core/schedule.js';
 import { adjustSheet, transferSheet, addButton, editAccount, deleteAccount, listItem, transactionSheet, invoiceSheet, TX_LABEL } from '../editors.js';
 import { isUSD, rateOf, balanceBRL, hasUSD } from '../../core/fx.js';
-import { balanceValue, usdNote, rateLine, quoteIsStale } from '../currency.js';
+import { balanceValue, usdNote, rateLine, quoteIsStale, noRateCard } from '../currency.js';
 
 const PAGE = 30;
 let historyLimit = PAGE; // cresce com "Ver mais" e volta ao abrir a aba de novo
@@ -197,8 +197,11 @@ export function renderAccounts(ctx) {
       h('p', { class: 'hero-label' }, 'Nas contas de gasto'),
       amount(formatBRL(total), `summary-value lg ${total < 0 ? 'neg' : ''}`, { 'data-fit': true }),
       goal.length > 0 && h('p', { class: 'hero-note' }, `Fora do orçamento: ${formatBRL(outside)}`),
-      dollars && h('p', { class: `hero-note ${rate0(ctx) ? '' : 'warn-text'}` }, rate0(ctx) ? `Com o dólar convertido. ${rateLine(ctx.state)}` : 'Sem cotação do dólar: as contas em dólar não entram no total.'),
-      dollars && stale && h('p', { class: 'hero-note warn-text' }, 'A cotação não é atualizada há mais de um dia. Veja em Ajustes.')),
+      dollars && rate0(ctx) && h('p', { class: 'hero-note' }, `Com o dólar convertido. ${rateLine(ctx.state)}`)),
+    // avisos que pedem ação vão em âmbar com ícone, como no resto do app
+    noRateCard(ctx),
+    dollars && rate0(ctx) && stale && h('button', { class: 'notice notice-link', onclick: () => ctx.navigate('#/ajustes') },
+      icon('alert', { size: 18 }), h('span', {}, 'A cotação não é atualizada há mais de um dia. Veja em Ajustes.')),
     h('h2', { class: 'section-label' }, 'Contas de gasto'),
     h('section', { class: 'card flush' }, h('ul', { class: 'list' }, spending.map((a) => accountRow(ctx, a)))),
     cards.length > 0 && h('h2', { class: 'section-label' }, 'Cartões'),

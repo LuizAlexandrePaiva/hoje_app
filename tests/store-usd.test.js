@@ -168,3 +168,35 @@ test('backup: moeda inválida e `usd` malformado são descartados; os válidos f
   assert.deepEqual(store.getState().transactions.find((t) => t.id === 't2').usd, { from: 1000 });
   assert.equal(store.getState().fx.rate, RATE); // cotação inválida do arquivo: fica a do aparelho
 });
+
+test('backup: conta em dólar marcada como de meta volta a ser de gasto, sem perder a moeda', () => {
+  const data = JSON.parse(store.exportJSON());
+  data.accounts.find((a) => a.id === 'ext').kind = 'goal';
+  store.importJSON(JSON.stringify(data));
+  assert.deepEqual([store.getAccount('ext').kind, store.getAccount('ext').currency, bal('ext')], ['spending', 'USD', 40000]);
+});
+
+test('lançamento em dólar guarda a cotação usada; a inválida de um backup é descartada', () => {
+  const g = store.addSpend(300, 'Café', 'ext');
+  assert.equal(g.usdRate, RATE);
+  // troca com outro valor que chegou: a cotação da troca não é a guardada
+  assert.equal(store.transfer('ext', 'cc', 10000, '', 54000).usdRate, undefined);
+  const data = JSON.parse(store.exportJSON());
+  data.transactions.push({ id: 't3', type: 'spend', date: TODAY, amount: 5500, from: 'ext', usd: { from: 1000 }, usdRate: 'x' });
+  data.transactions.push({ id: 't4', type: 'spend', date: TODAY, amount: 5500, from: 'cc', usdRate: RATE });
+  store.importJSON(JSON.stringify(data));
+  const tx = (id) => store.getState().transactions.find((t) => t.id === id);
+  assert.deepEqual([tx(g.id).usdRate, tx('t3').usdRate, tx('t4').usdRate], [RATE, undefined, undefined]);
+});
+
+test('guardar a cotação não regrava o resto: o que outra aba lançou continua lá', () => {
+  // outra aba do app gravou um gasto depois que esta carregou
+  const other = JSON.parse(mem.get('hoje:v1'));
+  other.transactions.push({ id: 'outra', type: 'spend', date: TODAY, amount: 1234, from: 'cc' });
+  other.accounts.find((a) => a.id === 'cc').balance -= 1234;
+  mem.set('hoje:v1', JSON.stringify(other));
+  store.setFx({ ...FX, rate: 56000, fetchedAt: '2026-10-27T10:00:00.000Z' });
+  const kept = JSON.parse(mem.get('hoje:v1'));
+  assert.ok(kept.transactions.some((t) => t.id === 'outra'));
+  assert.equal(kept.fx.rate, 56000);
+});

@@ -135,7 +135,7 @@ export function validLegs(usd) {
 export function legsFromBRL({ fromUSD = false, amount, rate = 0 }) {
   if (!fromUSD) return { amount };
   if (!validRate(rate)) throw new Error(NO_RATE);
-  return { amount, usd: { from: brlToUSD(amount, rate) } };
+  return { amount, usd: { from: brlToUSD(amount, rate) }, usdRate: rate };
 }
 
 /**
@@ -145,6 +145,9 @@ export function legsFromBRL({ fromUSD = false, amount, rate = 0 }) {
  * centavos de dólar de cada lado em dólar: { from?, to? }.
  * Entre moedas diferentes, `received` é o que chegou na moeda do destino; sem
  * ele, vale a conversão pela cotação.
+ * `usdRate` acompanha quando a conversão foi pela cotação guardada (não dá para
+ * recuperá-la depois a partir dos centavos arredondados); numa troca com o valor
+ * que chegou informado, só quando os dois valores batem com a cotação.
  * Lança erro quando precisa da cotação e não há.
  */
 export function legsFor({ fromUSD = false, toUSD = false, amount, received = null, rate = 0, hasFrom = true, hasTo = true }) {
@@ -152,18 +155,23 @@ export function legsFor({ fromUSD = false, toUSD = false, amount, received = nul
   const to = hasTo && toUSD;
   if (!from && !to) return { amount };
   const need = () => { if (!validRate(rate)) throw new Error(NO_RATE); };
-  if (from && to) { need(); return { amount: usdToBRL(amount, rate), usd: { from: amount, to: amount } }; }
+  if (from && to) { need(); return { amount: usdToBRL(amount, rate), usd: { from: amount, to: amount }, usdRate: rate }; }
+  // os dois valores de uma troca saíram da cotação guardada (a menos do arredondamento de centavos)?
+  const atRate = (usd, brl) => validRate(rate) && (usdToBRL(usd, rate) === brl || brlToUSD(brl, rate) === usd);
+  const withRate = (out, usd, brl) => (atRate(usd, brl) ? { ...out, usdRate: rate } : out);
   if (from && hasTo) {
     // dólar → real: o valor em reais é o que chegou
     if (received == null) need();
-    return { amount: received ?? usdToBRL(amount, rate), usd: { from: amount } };
+    const brl = received ?? usdToBRL(amount, rate);
+    return withRate({ amount: brl, usd: { from: amount } }, amount, brl);
   }
   if (to && hasFrom) {
     // real → dólar: o valor em reais é o que saiu
     if (received == null) need();
-    return { amount, usd: { to: received ?? brlToUSD(amount, rate) } };
+    const usd = received ?? brlToUSD(amount, rate);
+    return withRate({ amount, usd: { to: usd } }, usd, amount);
   }
   // um lado só (gasto, receita, despesa, ajuste)
   need();
-  return { amount: usdToBRL(amount, rate), usd: from ? { from: amount } : { to: amount } };
+  return { amount: usdToBRL(amount, rate), usd: from ? { from: amount } : { to: amount }, usdRate: rate };
 }

@@ -68,18 +68,27 @@ async function pipe(bytes, stream) {
 
 const canZip = typeof CompressionStream === 'function' && typeof DecompressionStream === 'function';
 
+/**
+ * Formatos do envelope. O 2 é igual ao 1 por dentro; o número só muda para
+ * avisar que o conteúdo tem conta em dólar. Um aparelho com versão anterior à
+ * 2.2.0 recusa o formato 2 ("Formato de backup desconhecido") e fica com os
+ * dados dele, em vez de ler saldo em dólar como se fosse em reais.
+ */
+export const ENVELOPE_VERSIONS = [1, 2];
+
 /** Cifra um objeto. Devolve o envelope que vai para o servidor. */
-export async function encrypt(obj, key) {
+export async function encrypt(obj, key, { v = 1 } = {}) {
+  if (!ENVELOPE_VERSIONS.includes(v)) throw new Error('Formato de backup desconhecido');
   let bytes = enc.encode(JSON.stringify(obj));
   if (canZip) bytes = await pipe(bytes, new CompressionStream('gzip'));
   const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
   const ct = await subtle().encrypt({ name: 'AES-GCM', iv }, key, bytes);
-  return { v: 1, z: canZip ? 1 : 0, iv: toBase64(iv), ct: toBase64(ct), updatedAt: new Date().toISOString() };
+  return { v, z: canZip ? 1 : 0, iv: toBase64(iv), ct: toBase64(ct), updatedAt: new Date().toISOString() };
 }
 
 /** Decifra um envelope. Lança erro se a chave estiver errada ou os dados alterados. */
 export async function decrypt(envelope, key) {
-  if (!envelope || envelope.v !== 1) throw new Error('Formato de backup desconhecido');
+  if (!envelope || !ENVELOPE_VERSIONS.includes(envelope.v)) throw new Error('Formato de backup desconhecido');
   const plain = await subtle().decrypt({ name: 'AES-GCM', iv: fromBase64(envelope.iv) }, key, fromBase64(envelope.ct));
   let bytes = new Uint8Array(plain);
   if (envelope.z) bytes = await pipe(bytes, new DecompressionStream('gzip'));

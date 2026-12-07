@@ -4,16 +4,16 @@
 import { h, sheet, closeSheet, toast, confirmDialog, afterSheetClosed, joinList, focusField, centerInSheet, fitText, amount as moneyText } from './dom.js';
 import { icon } from './icons.js';
 import * as store from '../data/store.js';
-import { formatBRL, formatBRLShort, formatUSD, formatMoney, formatSigned, formatPercent, parseBRL, toInput } from '../core/money.js';
+import { formatBRL, formatBRLShort, formatUSD, formatUSDShort, formatSigned, formatPercent, parseBRL, toInput } from '../core/money.js';
 import { todayISO, formatDayMonth, formatMonth, shiftMonth, monthKey, relative, isValidISO, addDays, TIME_ZONE } from '../core/dates.js';
 import { MAX_MOVE_DAYS, occurrenceByKey, currentInvoices } from '../core/schedule.js';
 import { invoiceKey, parseInvoiceKey, sortInvoiceItems, validItemDate, ITEM_DATE_MIN, ITEM_DATE_MAX } from '../core/invoice.js';
 import { computeDailyBudget, withDelta } from '../core/budget.js';
 import { suggestRefill } from '../core/refill.js';
 import { SAVINGS, openSavings, suggestSaving } from '../core/savings.js';
-import { isUSD, rateOf, usdToBRL, brlToUSD, balanceBRL, formatRate, rateFromNumber } from '../core/fx.js';
+import { isUSD, rateOf, usdToBRL, brlToUSD, balanceBRL, formatRate, rateFromNumber, validRate } from '../core/fx.js';
 import * as rates from '../data/rates.js';
-import { currencyOf, balanceText, balanceValue, nowInBRL, rateLine } from './currency.js';
+import { currencyOf, balanceText, balanceValue, nowInBRL, rateLine, noRate } from './currency.js';
 
 // ---------- campos ----------
 
@@ -300,16 +300,26 @@ function exceptionsEditor(exceptions = {}) {
   const addRow = (month = '', cents = null) => {
     const m = h('input', { type: 'month', value: month, 'aria-label': 'Mês' });
     const v = moneyInput(cents, { 'aria-label': 'Valor no mês' });
-    setFieldCurrency(v, currency);
+    const conv = h('span', { class: 'field-hint', hidden: true }); // em dólar: os reais de agora
     const row = h('div', { class: 'exc-row' }, m, moneyBox(v),
-      h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Remover exceção', onclick: () => row.remove() }, icon('close', { size: 18 })));
+      h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Remover exceção', onclick: () => row.remove() }, icon('close', { size: 18 })),
+      conv);
     row._read = () => ({ month: m.value, cents: parseBRL(v.value) });
-    row._input = v;
+    row._sync = () => {
+      setFieldCurrency(v, currency);
+      const c = parseBRL(v.value);
+      conv.hidden = currency !== 'USD' || Number.isNaN(c);
+      if (!conv.hidden) conv.textContent = `${nowInBRL(c)}.`;
+    };
+    v.addEventListener('input', row._sync);
+    row._sync();
     rows.append(row);
   };
   Object.entries(exceptions).sort().forEach(([mk, c]) => addRow(mk, c));
+  const moved = h('span', { class: 'field-hint', role: 'status', hidden: true });
   const el = h('div', { class: 'field' },
     h('span', { class: 'field-label' }, 'Valor diferente em um mês'),
+    moved,
     rows,
     h('button', { type: 'button', class: 'btn-add', onclick: () => addRow() }, icon('plus', { size: 18 }), 'Adicionar mês'));
   const read = () => {
@@ -322,10 +332,20 @@ function exceptionsEditor(exceptions = {}) {
     }
     return out;
   };
-  /** Os valores acompanham a moeda da conta da receita ou despesa. */
+  /**
+   * Os valores acompanham a moeda da conta da receita ou despesa. Devolve true
+   * quando a moeda mudou com valores já preenchidos: os números ficam como estão
+   * e passam a valer na outra moeda, então a tela avisa.
+   */
+  let started = false; // a primeira chamada só diz em que moeda o formulário abriu
   const setCurrency = (cur) => {
+    const changed = started && cur !== currency && rows.children.length > 0;
+    started = true;
     currency = cur;
-    for (const row of rows.children) setFieldCurrency(row._input, cur);
+    for (const row of rows.children) row._sync();
+    moved.hidden = !changed;
+    if (changed) moved.textContent = `A conta mudou de moeda: os valores abaixo agora são em ${cur === 'USD' ? 'dólar' : 'reais'}. Confira.`;
+    return changed;
   };
   return { el, read, setCurrency };
 }
@@ -366,9 +386,13 @@ export function editIncome(income, { draft, onSaved } = {}) {
   const salary = switchRow('É o salário', 'A linha do tempo vai até um mês depois dele.', i.isSalary);
   const since = dateInput(i.since || todayISO());
   const exc = exceptionsEditor(i.exceptions);
-  const syncMoney = () => { money.sync(); exc.setCurrency(currencyOfSelect(account)); };
-  account.addEventListener('change', syncMoney);
-  syncMoney();
+  exc.setCurrency(currencyOfSelect(account));
+  money.sync();
+  account.addEventListener('change', () => {
+    money.sync();
+    // os valores por mês ficam recolhidos em "Mais opções": se mudaram de moeda, vêm à vista
+    if (exc.setCurrency(currencyOfSelect(account))) moreOpts.open = true;
+  });
   const nRow = inlineField('Qual dia útil', n, 'Desconta fins de semana e feriados.');
   const dayRow = inlineField('Dia do mês', day, 'Em meses curtos, o último dia.');
   const moreOpts = more('Mais opções', exc.el, field('Contar a partir de', since, 'Datas anteriores são ignoradas.'));
@@ -429,6 +453,8 @@ export function editIncome(income, { draft, onSaved } = {}) {
 
 // ---------- despesas fixas ----------
 
+const CARD_NEEDS_BRL = 'Cartão de crédito sai de conta em reais. Escolha outra conta.';
+
 export function editExpense(expense) {
   const state = store.getState();
   const spending = accountOptions(state, 'spending');
@@ -439,18 +465,28 @@ export function editExpense(expense) {
   const amount = moneyInput(e.amount);
   const account = select(spending, e.accountId);
   // conta em dólar: o valor da despesa é em dólar e sai do limite convertido
-  const money = usdAware(amount, () => currencyOfSelect(account));
   const day = numberInput(e.day, { maxlength: 2, 'aria-label': 'Dia do vencimento' });
   const since = dateInput(e.since || todayISO());
   const exc = exceptionsEditor(e.exceptions);
   const card = switchRow('É cartão de crédito', 'Dá para detalhar os gastos de cada fatura.', e.isCard);
-  const syncMoney = () => { money.sync(); exc.setCurrency(currencyOfSelect(account)); };
-  account.addEventListener('change', syncMoney);
-  syncMoney();
+  // a fatura é sempre em reais: com o cartão ligado, o valor não vira dólar e a conta em dólar é recusada na hora
+  const cardOnUSD = () => card.input.checked && currencyOfSelect(account) === 'USD';
+  const currency = () => (card.input.checked ? undefined : currencyOfSelect(account));
+  const money = usdAware(amount, currency);
+  const cardErr = h('p', { class: 'form-error', role: 'alert' });
   const amountField = field('Valor', amount);
-  const syncCard = () => { amountField.querySelector('.field-label').textContent = card.input.checked ? 'Valor previsto' : 'Valor'; };
-  card.input.addEventListener('change', syncCard);
-  syncCard();
+  const syncMoney = () => {
+    money.sync();
+    const moved = exc.setCurrency(currency());
+    amountField.querySelector('.field-label').textContent = card.input.checked ? 'Valor previsto' : 'Valor';
+    cardErr.textContent = cardOnUSD() ? CARD_NEEDS_BRL : '';
+    return moved;
+  };
+  // os valores por mês ficam recolhidos em "Mais opções": se mudaram de moeda, vêm à vista
+  const onChange = () => { if (syncMoney()) moreOpts.open = true; };
+  account.addEventListener('change', onChange);
+  card.input.addEventListener('change', onChange);
+  syncMoney();
   // fatura que está por pagar (só para cartão já salvo, fora da configuração inicial)
   const current = !isNew && e.isCard && state.setupDone ? currentInvoices(state, todayISO()).find((o) => o.sourceId === e.id) : null;
   const moreOpts = more('Mais opções', exc.el, field('Contar a partir de', since, 'Já pagou a deste mês? Use uma data após o vencimento.'));
@@ -466,7 +502,7 @@ export function editExpense(expense) {
     let exceptions;
     try { exceptions = exc.read(); } catch (x) { return fail(err, x.message); }
     // a fatura é sempre em reais: cartão não sai de conta em dólar
-    if (card.input.checked && currencyOfSelect(account) === 'USD') return fail(err, 'Cartão de crédito sai de conta em reais. Escolha outra conta.', account);
+    if (cardOnUSD()) return fail(err, CARD_NEEDS_BRL, account);
     const saved = store.upsert('expenses', { ...e, name: name.value.trim(), amount: v, accountId: account.value, day: d, exceptions, since: since.value, isCard: card.input.checked });
     close();
     if (card.input.checked && !e.isCard && store.getState().setupDone) {
@@ -477,6 +513,7 @@ export function editExpense(expense) {
   field('Nome', name),
   h('div', { class: 'field-row' }, amountField, field('Sai de', account)),
   money.hint,
+  cardErr,
   inlineField('Dia do vencimento', day),
   card.el,
   current && h('button', { type: 'button', class: 'btn block', onclick: () => invoiceSheet(current.key) }, 'Abrir fatura'),
@@ -567,7 +604,8 @@ export function adjustSheet(account) {
     try { t = store.adjustBalance(account.id, v); } catch (e) { return fail(err, e.message); }
     close();
     const delta = t ? t.usd?.to ?? t.amount : 0; // na moeda da conta
-    toast(t ? `Saldo ajustado (${formatSigned(delta, delta > 0 ? 1 : -1, { currency: currencyOf(account) })})` : 'O saldo já estava certo');
+    const signed = formatSigned(delta, delta > 0 ? 1 : -1, { currency: currencyOf(account) });
+    toast(!t ? 'O saldo já estava certo' : t.usd ? `Saldo ajustado (${signed}, ${formatBRL(Math.abs(t.amount))})` : `Saldo ajustado (${signed})`);
   },
   h('p', { class: 'sheet-lead' }, 'Digite o saldo que o banco mostra agora.'),
   h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'Saldo real'), moneyBox(balance), money.hint),
@@ -599,12 +637,15 @@ export function transferSheet({ from, to, amount, title = 'Transferir', okLabel 
   const gotHint = h('span', { class: 'field-hint' });
   const gotField = h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'Valor que chega'), moneyBox(got), gotHint);
   let gotTyped = false; // o que chega foi digitado: deixa de acompanhar o que sai
-  if (amount != null) {
-    // valor sugerido, em reais: o lado em reais fica exato; o lado em dólar, pela cotação
+  let valueTyped = false; // o que sai foi digitado: deixa de ser o valor sugerido
+  /** Valor sugerido, em reais: o lado em reais fica exato; o lado em dólar, pela cotação. */
+  const prefill = () => {
+    got.value = '';
     if (usdFrom() && !usdTo()) { value.value = rate() ? toInput(brlToUSD(amount, rate())) : ''; got.value = toInput(amount); }
     else if (usdFrom()) value.value = rate() ? toInput(brlToUSD(amount, rate())) : '';
     else { value.value = toInput(amount); if (usdTo() && rate()) got.value = toInput(brlToUSD(amount, rate())); }
-  }
+  };
+  if (amount != null) prefill();
   const sync = ({ recalc = false } = {}) => {
     setFieldCurrency(value, usdFrom() ? 'USD' : undefined);
     setFieldCurrency(got, usdTo() ? 'USD' : undefined);
@@ -621,15 +662,24 @@ export function transferSheet({ from, to, amount, title = 'Transferir', okLabel 
       const g = parseBRL(got.value);
       const usd = usdFrom() ? v : g;
       const brl = usdFrom() ? g : v;
-      const used = usd > 0 && brl > 0 ? rateFromNumber(brl / usd) : 0;
+      // os dois valores batem com a cotação guardada, a menos do arredondamento de centavos
+      const atRate = usd > 0 && brl > 0 && rate() && (usdToBRL(usd, rate()) === brl || brlToUSD(brl, rate()) === usd);
+      const used = usd > 0 && brl > 0 && !atRate ? rateFromNumber(brl / usd) : 0;
       gotHint.textContent = !rate() && !used ? 'Sem cotação do dólar: digite quanto chegou.'
-        : used && used !== rate() ? `Nesta troca o dólar sai a ${formatRate(used)}. ${rateLine()}`
+        : used ? `Nesta troca o dólar sai a ${formatRate(used)}. ${rateLine()}`
           : `${rateLine()} Se o banco usou outro valor, corrija.`;
     }
   };
-  value.addEventListener('input', () => sync({ recalc: true }));
+  value.addEventListener('input', () => { valueTyped = true; sync({ recalc: true }); });
   got.addEventListener('input', () => { gotTyped = got.value.trim() !== ''; sync(); });
-  for (const sel of [fromSel, toSel]) sel.addEventListener('change', () => { gotTyped = false; sync({ recalc: true }); });
+  for (const sel of [fromSel, toSel]) {
+    sel.addEventListener('change', () => {
+      gotTyped = false;
+      // o valor sugerido é em reais: trocando a conta, ele é refeito na moeda dela
+      // (sem isso, R$ 1.550 viravam US$ 1.550). O que o dono digitou fica como digitou.
+      if (amount != null && !valueTyped) { prefill(); sync(); } else sync({ recalc: true });
+    });
+  }
   sync();
   const err = errorBox();
   sheet(title, (close) => form(() => {
@@ -641,10 +691,12 @@ export function transferSheet({ from, to, amount, title = 'Transferir', okLabel 
       received = parseBRL(got.value);
       if (Number.isNaN(received) || received <= 0) return fail(err, 'Informe quanto chegou na outra conta.', got);
     }
-    const text = formatMoney(v, usdFrom() ? 'USD' : undefined);
-    try { store.transfer(fromSel.value, toSel.value, v, desc, received); } catch (e) { return fail(err, e.message); }
+    const fromUSD = usdFrom();
+    let t;
+    try { t = store.transfer(fromSel.value, toSel.value, v, desc, received); } catch (e) { return fail(err, e.message); }
     close();
-    toast(`${text} transferidos`);
+    // saindo de conta em dólar, o aviso leva também os reais
+    toast(`${fromUSD ? `${formatUSD(v)} (${formatBRL(t.amount)})` : formatBRL(v)} transferidos`);
   },
   h('p', { class: 'sheet-lead' }, note || 'Transferências não contam como gasto.'),
   h('div', { class: 'field-row' }, field('De', fromSel), field('Para', toSel)),
@@ -679,9 +731,10 @@ export function eventSheet(event) {
   sheet(event.name, () => [
     h('div', { class: 'stat' },
       h('span', { class: 'stat-label' }, `Previsto para ${formatDayMonth(event.date, ref)}${moved ? `, era ${formatDayMonth(event.originalDate, ref)}` : ''}`),
-      moneyText(formatBRL(event.amount), `lg ${event.kind === 'income' ? 'pos' : ''}`, { 'data-fit': true }),
-      // conta em dólar: o valor cadastrado é em dólar; os reais acompanham a cotação até a confirmação
-      event.usd != null && h('span', { class: 'field-hint' }, `${formatUSD(event.usd)}. ${rateLine()}`)),
+      // conta em dólar: o valor cadastrado é em dólar; os reais acompanham a cotação até a confirmação.
+      // Sem cotação não há reais para mostrar: vai o dólar em destaque.
+      moneyText(noRate(event) ? formatUSD(event.usd) : formatBRL(event.amount), `lg ${event.kind === 'income' ? 'pos' : ''}`, { 'data-fit': true }),
+      event.usd != null && h('span', { class: 'field-hint' }, noRate(event) ? rateLine() : `${formatUSD(event.usd)}. ${rateLine()}`)),
     h('button', { class: 'btn primary block', onclick: () => confirmOccurrenceSheet(event) }, cfg.early),
     h('button', { class: 'btn block', onclick: () => moveSheet(event) }, 'Mudar a data'),
   ]);
@@ -878,8 +931,17 @@ export function listItem(main, sub, value, onclick, badge) {
 }
 
 const accName = (state, id) => state.accounts.find((a) => a.id === id)?.name ?? 'conta excluída';
-/** Valor cadastrado de uma receita ou despesa, na moeda da conta dela: "US$ 300" ou "R$ 2.500". */
-const itemAmount = (state, item) => formatMoney(item.amount, currencyOf(state.accounts.find((a) => a.id === item.accountId)), { short: true });
+/**
+ * Valor cadastrado de uma receita ou despesa, na moeda da conta dela: "R$ 2.500"
+ * ou, em conta em dólar, "US$ 300" com os reais de agora embaixo.
+ */
+function itemAmount(state, item) {
+  if (!isUSD(state.accounts.find((a) => a.id === item.accountId))) return formatBRLShort(item.amount);
+  const rate = rateOf(state);
+  return h('span', { class: 'li-pair' },
+    h('span', {}, formatUSDShort(item.amount)),
+    h('span', { class: 'li-pair-sub' }, rate ? formatBRLShort(usdToBRL(item.amount, rate)) : 'sem cotação'));
+}
 // a conta só é citada quando não é a padrão dos gastos
 const withAccount = (state, text, id) => (id === state.settings.defaultAccountId ? text : `${text}, ${accName(state, id)}`);
 
@@ -941,7 +1003,8 @@ function usdLine(t) {
   const { from, to } = t.usd || {};
   if (from == null && to == null) return null;
   const usd = Math.abs(from ?? to);
-  const used = usd && t.amount ? rateFromNumber(Math.abs(t.amount) / usd) : 0;
+  // a cotação usada fica no lançamento; nos antigos e nas trocas com valor informado, sai dos dois valores
+  const used = validRate(t.usdRate) ? t.usdRate : usd && t.amount ? rateFromNumber(Math.abs(t.amount) / usd) : 0;
   const at = used ? `, com o dólar a ${formatRate(used)}` : '';
   // troca entre moedas: os dois valores são o que saiu e o que chegou
   if (isMoveTx(t) && (from == null) !== (to == null)) {

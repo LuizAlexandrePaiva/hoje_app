@@ -81,7 +81,9 @@ test('valida id, envelope e tamanho', async () => {
   const store = memoryStore();
   assert.equal((await call(store, 'GET', { id: 'curto' })).status, 400);
   assert.equal((await call(store, 'PUT', { body: { data: { v: 1, iv: 'x', ct: '<script>' } } })).status, 400);
-  assert.equal((await call(store, 'PUT', { body: { data: { ...env(), v: 2 } } })).status, 400);
+  assert.equal((await call(store, 'PUT', { body: { data: { ...env(), v: 3 } } })).status, 400);
+  // formato 2 (conteúdo com conta em dólar) é aceito
+  assert.equal((await call(memoryStore(), 'PUT', { body: { data: { ...env(), v: 2 } } })).status, 200);
   const big = { data: { ...env(), ct: 'A'.repeat(MAX_BYTES) } };
   assert.equal((await call(store, 'PUT', { body: big })).status, 413);
   assert.equal((await call(store, 'POST', { body: {} })).status, 405);

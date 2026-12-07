@@ -76,8 +76,9 @@ async function fetchRate() {
   if (server?.source === LIVE) return server;
   // a função não trouxe a cotação do pregão: tenta a fonte direto, daqui
   const live = await fromSources(now, [LIVE]);
-  if (live) return live;
-  return server || fromSources(now, null);
+  // a direta só vale se não for mais velha que a da função (fonte fora do ar servindo dado antigo)
+  if (live && (!server || Date.parse(live.at) >= Date.parse(server.at))) return live;
+  return server || live || fromSources(now, null);
 }
 
 /**
@@ -113,10 +114,15 @@ export function setManual(rate) {
 
 /** Liga a atualização automática. Chame uma vez, depois de store.load(). */
 export function init() {
-  window.addEventListener('online', () => refresh());
+  // a internet voltou: tenta já, sem esperar o intervalo mínimo (a última tentativa falhou por falta dela)
+  window.addEventListener('online', () => { if (hasUSD(store.getState())) refresh({ force: true }); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
   setInterval(() => { if (!document.hidden) refresh(); }, EVERY_MS);
-  // conta em dólar que chega depois (cadastro, backup da nuvem): busca na hora
-  store.subscribe(() => { if (!store.getState().fx) refresh(); });
+  // conta em dólar que chega depois (cadastro, backup do arquivo ou da nuvem): busca na hora.
+  // A cotação que vem num backup pode ter dias, porque guardar a cotação não envia o backup.
+  store.subscribe(() => {
+    const fx = store.getState().fx;
+    if (!fx || Date.now() - Date.parse(fx.fetchedAt) > EVERY_MS) refresh();
+  });
   refresh();
 }

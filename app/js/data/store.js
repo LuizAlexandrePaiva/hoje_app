@@ -5,7 +5,7 @@ import { applyTransaction, revertTransaction } from './ledger.js';
 import { todayISO, isValidISO } from '../core/dates.js';
 import { DEFAULT_REFILL } from '../core/refill.js';
 import { parseInvoiceKey, sanitizeInvoices, invoiceDatesOf, validItemDate } from '../core/invoice.js';
-import { isUSD, rateOf, legsFor, legsFromBRL, sanitizeFx, fresherFx, validLegs } from '../core/fx.js';
+import { isUSD, rateOf, legsFor, legsFromBRL, sanitizeFx, fresherFx, validLegs, validRate } from '../core/fx.js';
 
 const KEY = 'hoje:v1';
 export const SCHEMA_VERSION = 1;
@@ -70,6 +70,19 @@ function save() {
   localStorage.setItem(KEY, JSON.stringify(state));
 }
 
+/**
+ * Grava só a cotação, sem regravar o resto do que está guardado. A cotação
+ * chega sozinha, sem ação do dono: se outra aba ou janela do app lançou algo
+ * nesse meio-tempo, uma gravação do estado inteiro apagaria o que ela fez.
+ */
+function saveFx(fx) {
+  let stored = null;
+  try { stored = JSON.parse(localStorage.getItem(KEY)); } catch { stored = null; }
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return save();
+  stored.fx = fx;
+  localStorage.setItem(KEY, JSON.stringify(stored));
+}
+
 export function subscribe(fn) {
   listeners.add(fn);
   return () => listeners.delete(fn);
@@ -102,7 +115,7 @@ export function setFx(fx) {
   if (!next) return null;
   const changed = state.fx?.rate !== next.rate;
   state.fx = next;
-  save();
+  saveFx(next);
   fxListeners.forEach((fn) => fn(next, changed));
   return next;
 }
@@ -124,9 +137,13 @@ function normalize(data) {
   for (const a of s.accounts) {
     if (typeof a.id !== 'string' || !Number.isInteger(a.balance)) throw new Error('O backup tem uma conta com dados incompletos.');
     if (a.currency !== 'USD') delete a.currency; // sem o campo, a conta é em reais
+    // conta em dólar é sempre de gasto. O saldo dela está em dólar: tirar a moeda
+    // faria dólar virar real um por um, então o que se corrige é o tipo.
+    else if (a.kind !== 'spending') a.kind = 'spending';
   }
   for (const t of s.transactions) {
     if (t && t.usd != null && !validLegs(t.usd)) delete t.usd;
+    if (t && t.usdRate != null && !(t.usd && validRate(t.usdRate))) delete t.usdRate;
   }
   s.fx = sanitizeFx(s.fx);
   s.invoices = sanitizeInvoices(s.invoices, s.expenses, NAME_MAX, s.invoiceDates);

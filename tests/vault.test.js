@@ -39,6 +39,17 @@ test('cifra e decifra os dados; o envelope não contém texto legível', async (
   assert.deepEqual(await decrypt(env, key), state);
 });
 
+test('formato 2 (conteúdo com conta em dólar): abre igual; formato desconhecido é recusado', async () => {
+  const state = scenario();
+  const { key } = await deriveKeys(generateCode());
+  const env = await encrypt(state, key, { v: 2 });
+  assert.equal(env.v, 2);
+  assert.deepEqual(await decrypt(env, key), state);
+  // é o que uma versão antiga do app faz com o formato 2: recusa sem tocar nos dados
+  await assert.rejects(decrypt({ ...env, v: 3 }, key), { message: 'Formato de backup desconhecido' });
+  await assert.rejects(encrypt(state, key, { v: 3 }), { message: 'Formato de backup desconhecido' });
+});
+
 test('código errado ou envelope adulterado não abre', async () => {
   const { key } = await deriveKeys('K7QM3XRA9TBD2VHN6PWC4FJE');
   const { key: other } = await deriveKeys('K7QM3XRA9TBD2VHN6PWC4FJF');

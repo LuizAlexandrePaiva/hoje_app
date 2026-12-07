@@ -28,6 +28,12 @@ export function balanceValue(account, state = store.getState()) {
     h('span', { class: 'li-pair-sub' }, rateOf(state) ? formatBRL(balanceBRL(state, account)) : 'sem cotação'));
 }
 
+/**
+ * Ocorrência em dólar sem cotação guardada: não há valor em reais para mostrar
+ * (o `amount` dela vem zerado), e as telas escrevem "sem cotação" no lugar.
+ */
+export const noRate = (event, state = store.getState()) => event?.usd != null && !rateOf(state);
+
 /** Quanto um lançamento moveu em dólar ("US$ 12,50"), ou null se foi só em reais. */
 export function usdNote(tx) {
   const cents = tx?.usd?.from ?? tx?.usd?.to;

@@ -139,9 +139,9 @@ Uma conta de gasto pode ser em dólar ([`app/js/core/fx.js`](app/js/core/fx.js))
 | **Saldo** | Guardado em dólar. Em toda tela aparece com o valor em reais ao lado |
 | **Limite do dia** | O saldo e os compromissos em dólar entram convertidos pela cotação cheia do momento, sem desconto. Quando a cotação muda, o limite muda junto |
 | **Receita e despesa fixa** | Na conta em dólar, o valor cadastrado é em dólar. Fatura de cartão não pode sair de conta em dólar |
-| **Gasto e receita lançados** | Digitados em dólar. O lançamento guarda os dólares e os reais daquele momento: o gasto de hoje não muda de valor se o dólar mudar depois |
+| **Gasto e receita lançados** | Digitados em dólar. O lançamento guarda os dólares, os reais daquele momento e a cotação usada: o gasto de hoje não muda de valor se o dólar mudar depois |
 | **Transferência entre moedas** | Tem "valor que sai" e "valor que chega". O app preenche pela cotação e você corrige pelo que o banco usou |
-| **Sem cotação** | Na primeira vez sem internet, as contas em dólar ficam fora do limite e o app avisa. Depois disso vale a última cotação guardada no aparelho |
+| **Sem cotação** | Na primeira vez sem internet, as contas em dólar ficam fora do limite e o app avisa. Onde entraria o valor em reais aparece "sem cotação", nunca R$ 0, e o app não sugere resgate às cegas. Depois disso vale a última cotação guardada no aparelho |
 
 **De onde vem a cotação** ([`app/js/core/rates.js`](app/js/core/rates.js)): a função `/api/cambio` consulta as fontes públicas nesta ordem e devolve a primeira que responder.
 
@@ -162,7 +162,7 @@ Os dados ficam no aparelho. O backup na nuvem é opcional e foi desenhado para q
 |---|---|
 | **Código de recuperação** | 24 caracteres (120 bits) gerados no aparelho, com alfabeto que evita letras ambíguas |
 | **Chaves** | O código passa por HKDF-SHA-256 e gera duas coisas: o identificador do backup e a chave AES-256-GCM |
-| **Envio** | A cada mudança, os dados são comprimidos (gzip), cifrados e enviados; o código nunca sai do aparelho |
+| **Envio** | A cada mudança, os dados são comprimidos (gzip), cifrados e enviados; o código nunca sai do aparelho. Com conta em dólar, o envelope sai marcado como formato 2 |
 | **Armazenamento** | A função `/api/sync` grava só o envelope cifrado no Netlify Blobs |
 | **Concorrência** | Cada gravação informa a revisão que conhece; se outro aparelho gravou antes, o app pergunta qual versão manter |
 
@@ -238,7 +238,7 @@ O service worker funciona em `localhost` sem HTTPS. O comando `npm start` serve 
 npm test
 ```
 
-São 183 testes com o executor nativo do Node, sem dependências externas.
+São 187 testes com o executor nativo do Node, sem dependências externas.
 
 | Arquivo | Cobertura |
 |---|---|
@@ -251,11 +251,11 @@ São 183 testes com o executor nativo do Node, sem dependências externas.
 | `tests/schedule.test.js` | Recorrências, receitas únicas, pendências e ocorrências com data mudada |
 | `tests/money.test.js` | Leitura e formatação de valores em pt-BR |
 | `tests/store.test.js` | Receitas lançadas na hora, nome e renomeação de lançamentos, uso das contas |
-| `tests/fx.test.js` | Cotação e conversão: arredondamento, cotação inválida, estado em reais e valores de cada lado de um lançamento |
+| `tests/fx.test.js` | Cotação e conversão: arredondamento, cotação inválida, estado em reais, valores de cada lado de um lançamento e a cotação guardada nele |
 | `tests/usd.test.js` | Limite, resgate, poupança e agenda com conta em dólar, comparados com o cenário equivalente em reais |
-| `tests/store-usd.test.js` | Gasto, receita, transferência, ajuste e confirmação em conta em dólar; moeda fixa; cartão recusado |
+| `tests/store-usd.test.js` | Gasto, receita, transferência, ajuste e confirmação em conta em dólar; moeda fixa; cartão recusado; conta de meta nunca em dólar; cotação gravada sem passar por cima de outra aba |
 | `tests/rates.test.js` | Leitura de cada fonte da cotação, ordem das fontes, dado velho e a função `/api/cambio` |
-| `tests/vault.test.js` | Código de recuperação, derivação de chaves, cifra e adulteração |
+| `tests/vault.test.js` | Código de recuperação, derivação de chaves, cifra, adulteração e os dois formatos do envelope |
 | `tests/sync-core.test.js` | API do backup: revisões, conflitos, corrida entre aparelhos e validação |
 
 Os testes usam um cenário fictício ([`tests/fixtures.js`](tests/fixtures.js)) equivalente ao da especificação e verificam os critérios de aceitação: 5º dia útil de novembro de 2026 em 9/11, limite de R$ 169,93, cobertura de 0 dias com resgate sugerido de R$ 1.150 e resgate sem efeito no limite.
@@ -298,7 +298,7 @@ Abra o app uma vez com internet; depois disso ele funciona offline. Use sempre o
 
 - Considera apenas feriados nacionais; feriados estaduais, municipais e pontos facultativos (como o Carnaval) não entram na contagem de dias úteis.
 - Um único usuário por backup. Moedas: real e dólar; metas e cartão só em reais.
-- Contas em dólar: a conversão usa a cotação comercial, sem IOF nem a margem do banco. Um aparelho com versão anterior à 2.2.0 não entende contas em dólar e leria o saldo em dólar como reais: atualize todos os aparelhos antes de criar a primeira.
+- Contas em dólar: a conversão usa a cotação comercial, sem IOF nem a margem do banco. Um aparelho com versão anterior à 2.2.0 não entende contas em dólar. Para ele não ler saldo em dólar como reais, o backup com conta em dólar sai no formato 2, que as versões anteriores à 2.2.1 recusam ("Formato de backup desconhecido") até serem atualizadas: abra o app duas vezes em cada aparelho.
 - No iPhone, o Safari e o app instalado não compartilham dados automaticamente; a sincronização entre eles depende do backup na nuvem.
 - Recorrências são mensais; despesas semanais ou anuais precisam ser lançadas como exceções ou gastos avulsos.
 - O limite olha 12 meses à frente e confia nas receitas e despesas fixas cadastradas. Se as despesas fixas passam das receitas no período, o app mostra "Sem folga" desde já. Meses futuros usam o valor cadastrado de cada despesa fixa, ou o valor diferente daquele mês, se houver.
