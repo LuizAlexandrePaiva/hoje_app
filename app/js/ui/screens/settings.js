@@ -111,9 +111,11 @@ function dollarSettings(ctx) {
     : fx.source === 'manual' ? `Digitada por você, ${quoteWhen(fx)}. Vale até a próxima atualização automática.`
       : `Cotação de ${quoteWhen(fx)}. Fonte: ${sourceLabel(fx.source)}.`;
   // âmbar só quando o app precisa de você: sem cotação, ou a automática parou de chegar
+  // (com cotação digitada, a linha de cima já diz que ela vale até a automática voltar)
   const trouble = !rate ? 'Sem cotação, as contas em dólar ficam fora do limite do dia. Busque agora ou digite a cotação.'
-    : failed ? (st.error === 'offline' ? 'Sem internet: fica valendo a última cotação.' : 'Não deu para atualizar agora: fica valendo a última cotação. O app tenta de novo sozinho.')
-      : quoteIsStale(fx) ? 'A cotação não é atualizada há mais de um dia.' : null;
+    : fx.source === 'manual' ? null
+      : failed ? (st.error === 'offline' ? 'Sem internet: fica valendo a última cotação.' : 'Não deu para atualizar agora: fica valendo a última cotação. O app tenta de novo sozinho.')
+        : quoteIsStale(fx) ? 'A cotação não é atualizada há mais de um dia.' : null;
   const input = h('input', { type: 'text', inputmode: 'decimal', placeholder: '5,4321', maxlength: 8, 'aria-label': 'Cotação do dólar, em reais' });
   const err = errorBox();
   const useTyped = () => {

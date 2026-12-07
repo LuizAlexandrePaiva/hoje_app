@@ -160,7 +160,7 @@ function eventList(ctx, proj) {
     return e.kind === 'income' ? `Entra em ${accName(e.accountId)}` : `Sai de ${accName(e.accountId)}`;
   };
   // conta em dólar: o valor da direita é em reais (pela cotação de agora); o cadastrado, em dólar, vem aqui
-  const sub = (e) => [e.usd != null ? formatUSD(e.usd) : null, base(e)].filter(Boolean).join(', ') || null;
+  const sub = (e) => [base(e), e.usd != null ? formatUSD(e.usd) : null].filter(Boolean).join(', ') || null;
   return h('div', {}, [...groups].map(([date, evs]) => h('div', { class: 'day-group' },
     h('div', { class: 'day-head' }, h('strong', {}, formatLong(date)), h('span', {}, relative(ctx.today, date))),
     h('ul', { class: 'list' }, evs.map((e) => h('li', {}, h('button', { class: 'list-item', onclick: () => eventSheet(e) },
