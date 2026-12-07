@@ -3,12 +3,14 @@
 import { h, toast, sheet, fitText, amountParts } from '../dom.js';
 import { icon } from '../icons.js';
 import * as store from '../../data/store.js';
-import { formatBRL, formatBRLShort } from '../../core/money.js';
+import { formatBRL, formatBRLShort, formatMoney } from '../../core/money.js';
 import { computeDailyBudget, computeTomorrowBudget, withDelta } from '../../core/budget.js';
 import { suggestRefill } from '../../core/refill.js';
 import { todayISO, addDays, formatDayMonth } from '../../core/dates.js';
 import { refillSheet } from './today.js';
 import { editIncome } from '../editors.js';
+import { isUSD, rateOf, usdToBRL, formatRate, NO_RATE } from '../../core/fx.js';
+import { balanceText } from '../currency.js';
 
 const MAX_DIGITS = 9;
 let cameFrom = '#/hoje'; // tela de onde o lançamento foi aberto; fechar volta para ela
@@ -27,7 +29,7 @@ function warnNegative(accountId, undo) {
   const reserve = store.getAccount(refill.fromAccountId);
   setTimeout(() => sheet(`${acc.name} ficou negativa`, (close) => [
     h('div', { class: 'stats' },
-      h('div', { class: 'stat' }, h('span', { class: 'stat-label' }, 'Saldo agora'), h('span', { class: 'stat-value neg', 'data-fit': true }, formatBRL(acc.balance))),
+      h('div', { class: 'stat' }, h('span', { class: 'stat-label' }, 'Saldo agora'), h('span', { class: 'stat-value neg', 'data-fit': true }, balanceText(acc, s))),
       refill.amount > 0 && h('div', { class: 'stat right' }, h('span', { class: 'stat-label' }, 'Resgate sugerido'), h('span', { class: 'stat-value' }, formatBRLShort(refill.amount)))),
     h('p', { class: 'sheet-lead' }, refill.amount > 0
       ? `Traga o valor de ${reserve?.name} para cobrir o saldo e os próximos dias.`
@@ -58,6 +60,8 @@ export function renderSpend(ctx) {
   let accountId = state.settings.defaultAccountId;
 
   const display = h('p', { class: 'amount amount-display', 'aria-live': 'polite', 'data-fit': true });
+  // conta em dólar: digita-se em dólar e esta linha mostra os reais, que é o que conta para o limite
+  const conv = h('p', { class: 'amount-conv', 'aria-live': 'polite', hidden: true });
   const hint = h('p', { class: 'amount-hint' });
   const desc = h('input', {
     type: 'text', maxlength: store.NAME_MAX, autocapitalize: 'sentences', enterkeyhint: 'done',
@@ -75,13 +79,20 @@ export function renderSpend(ctx) {
   };
 
   function update() {
-    const v = cents();
+    const typed = cents(); // na moeda da conta escolhida
+    const usd = isUSD(store.getAccount(accountId));
+    const rate = rateOf(state);
+    const cur = usd ? 'USD' : undefined;
+    const v = usd ? usdToBRL(typed, rate) : typed; // em reais: é o que entra na conta do limite
     const m = MODES[mode];
-    display.replaceChildren(...amountParts(formatBRL(v)));
-    display.classList.toggle('empty', v === 0);
+    display.replaceChildren(...amountParts(formatMoney(typed, cur)));
+    display.classList.toggle('empty', typed === 0);
     display.classList.toggle('income', mode === 'income');
-    confirmBtn.disabled = v <= 0;
-    confirmBtn.textContent = v > 0 ? `Lançar ${formatBRL(v)}` : 'Digite o valor';
+    conv.hidden = !usd;
+    conv.classList.toggle('neg', usd && !rate);
+    if (usd) conv.textContent = !rate ? 'Sem cotação do dólar' : typed > 0 ? `${formatBRL(v)}, com o dólar a ${formatRate(rate)}` : `Dólar a ${formatRate(rate)}`;
+    confirmBtn.disabled = typed <= 0 || (usd && !rate);
+    confirmBtn.textContent = typed > 0 ? `Lançar ${formatMoney(typed, cur)}` : 'Digite o valor';
     desc.placeholder = m.placeholder;
     desc.setAttribute('aria-label', m.placeholder.replace(' (opcional)', ''));
     accountLabel.textContent = m.account;
@@ -122,13 +133,17 @@ export function renderSpend(ctx) {
   }
 
   function save() {
-    const v = cents();
+    const v = cents(); // na moeda da conta
     if (v <= 0) return;
+    const usd = isUSD(store.getAccount(accountId));
+    if (usd && !rateOf(state)) return toast(NO_RATE);
     const name = desc.value.trim();
+    // em conta em dólar o aviso traz os dois valores: o digitado e os reais que entraram na conta do dia
+    const text = (t) => (usd ? `${formatMoney(v, 'USD')} (${formatBRL(t.amount)})` : formatBRL(v));
     if (mode === 'income') {
       const t = store.addIncome(v, name, accountId);
       ctx.navigate('#/hoje', { replace: true });
-      toast(`Receita de ${formatBRL(v)} lançada`, {
+      toast(`Receita de ${text(t)} lançada`, {
         label: 'Desfazer', run: () => { store.deleteTransaction(t.id); toast('Receita desfeita'); },
       });
       return;
@@ -136,7 +151,7 @@ export function renderSpend(ctx) {
     const t = store.addSpend(v, name, accountId);
     ctx.navigate('#/hoje', { replace: true });
     const undo = () => { store.deleteTransaction(t.id); toast('Gasto desfeito'); };
-    toast(`Gasto de ${formatBRL(v)} lançado`, { label: 'Desfazer', run: undo });
+    toast(`Gasto de ${text(t)} lançado`, { label: 'Desfazer', run: undo });
     warnNegative(accountId, undo);
   }
 
@@ -181,7 +196,7 @@ export function renderSpend(ctx) {
           chip.classList.add('on'); chip.setAttribute('aria-checked', 'true');
           update();
         },
-      }, a.name);
+      }, isUSD(a) ? `${a.name} (US$)` : a.name);
       return chip;
     }));
 
@@ -202,7 +217,7 @@ export function renderSpend(ctx) {
       h('button', { class: 'icon-btn', 'aria-label': 'Fechar', onclick: () => ctx.navigate(cameFrom, { replace: true }) }, icon('close', { size: 24 })),
       h('div', { class: 'segmented mode-toggle', role: 'group', 'aria-label': 'Tipo de lançamento' }, modeButtons),
       h('span')),
-    h('div', { class: 'amount-area' }, display, hint),
+    h('div', { class: 'amount-area' }, display, conv, hint),
     h('div', { class: 'spend-opts' },
       chips && h('div', { class: 'row gap' }, accountLabel, chips),
       h('div', { class: 'row gap-sm' }, desc, scheduleBtn)),

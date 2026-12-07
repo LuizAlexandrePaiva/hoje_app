@@ -5,6 +5,7 @@ import { applyTransaction, revertTransaction } from './ledger.js';
 import { todayISO, isValidISO } from '../core/dates.js';
 import { DEFAULT_REFILL } from '../core/refill.js';
 import { parseInvoiceKey, sanitizeInvoices, invoiceDatesOf, validItemDate } from '../core/invoice.js';
+import { isUSD, rateOf, legsFor, legsFromBRL, sanitizeFx, fresherFx, validLegs } from '../core/fx.js';
 
 const KEY = 'hoje:v1';
 export const SCHEMA_VERSION = 1;
@@ -35,6 +36,7 @@ export function emptyState(today = todayISO()) {
     moved: {}, // datas mudadas de ocorrências: { chave: 'AAAA-MM-DD' }
     invoices: {}, // faturas de cartão: { chave da ocorrência: { items: [{ id, name, amount, date? }], closed? } }
     invoiceDates: {}, // cópia dos dias de compra, à prova de aparelho ainda na 2.0.0 (ver core/invoice.js)
+    fx: null, // cotação do dólar: { rate, at, fetchedAt, source } (ver core/fx.js)
     transactions: [],
   };
 }
@@ -45,6 +47,7 @@ export function newId(prefix = 'x') {
 
 let state = null;
 const listeners = new Set();
+const fxListeners = new Set();
 
 export function getState() {
   return state;
@@ -81,6 +84,29 @@ export function commit(mutator) {
   return result;
 }
 
+// ---------- cotação do dólar ----------
+
+/** Avisa quando a cotação guardada muda: fn(fx, mudouOValor). */
+export function subscribeFx(fn) {
+  fxListeners.add(fn);
+  return () => fxListeners.delete(fn);
+}
+
+/**
+ * Guarda a cotação do dólar. Não passa por `commit` de propósito: a cotação
+ * muda sozinha várias vezes por dia, e cada `commit` marca o backup da nuvem
+ * como pendente. Ela segue para a nuvem junto com a próxima mudança de verdade.
+ */
+export function setFx(fx) {
+  const next = sanitizeFx(fx);
+  if (!next) return null;
+  const changed = state.fx?.rate !== next.rate;
+  state.fx = next;
+  save();
+  fxListeners.forEach((fn) => fn(next, changed));
+  return next;
+}
+
 // ---------- validação / backup ----------
 
 function normalize(data) {
@@ -97,7 +123,12 @@ function normalize(data) {
   if (!s.moved || typeof s.moved !== 'object') s.moved = {};
   for (const a of s.accounts) {
     if (typeof a.id !== 'string' || !Number.isInteger(a.balance)) throw new Error('O backup tem uma conta com dados incompletos.');
+    if (a.currency !== 'USD') delete a.currency; // sem o campo, a conta é em reais
   }
+  for (const t of s.transactions) {
+    if (t && t.usd != null && !validLegs(t.usd)) delete t.usd;
+  }
+  s.fx = sanitizeFx(s.fx);
   s.invoices = sanitizeInvoices(s.invoices, s.expenses, NAME_MAX, s.invoiceDates);
   s.invoiceDates = invoiceDatesOf(s.invoices);
   return s;
@@ -123,6 +154,8 @@ export function replaceState(data) {
   delete copy.exportedAt;
   const next = normalize(copy);
   next.setupDone = next.setupDone || next.accounts.length > 0;
+  // a cotação não vem só do backup: fica a mais recente entre a deste aparelho e a que chegou
+  next.fx = fresherFx(state?.fx, next.fx);
   commit(() => { state = next; });
 }
 
@@ -142,30 +175,63 @@ function tx(fields) {
   return { id: newId('t'), createdAt: new Date().toISOString(), date: todayISO(), ...fields };
 }
 
+const usdAccount = (id) => isUSD(getAccount(id));
+
+/**
+ * Valores de um lançamento conforme a moeda das contas: `amount` chega na moeda
+ * da conta (a de origem, se houver) e sai { amount em reais, usd? } (ver legsFor).
+ * Conta em dólar sem cotação guardada: lança erro e nada é gravado.
+ */
+function money({ from = null, to = null, amount, received = null }) {
+  return legsFor({
+    fromUSD: usdAccount(from), toUSD: usdAccount(to), hasFrom: !!from, hasTo: !!to, amount, received, rate: rateOf(state),
+  });
+}
+
+/** Valor em reais saindo de `from` (aporte, poupança, fatura): conta em dólar perde o equivalente pela cotação. */
+function moneyBRL({ from, amount }) {
+  return legsFromBRL({ fromUSD: usdAccount(from), amount, rate: rateOf(state) });
+}
+
+/** Gasto lançado agora. `amount` na moeda da conta. */
 export function addSpend(amount, desc = '', accountId = state.settings.defaultAccountId) {
-  return commit((s) => applyTransaction(s, tx({ type: 'spend', amount, from: accountId, desc })));
+  const legs = money({ from: accountId, amount });
+  return commit((s) => applyTransaction(s, tx({ type: 'spend', ...legs, from: accountId, desc })));
 }
 
-/** Receita avulsa que já caiu: entra no saldo agora. */
+/** Receita avulsa que já caiu: entra no saldo agora. `amount` na moeda da conta. */
 export function addIncome(amount, desc = '', accountId = state.settings.defaultAccountId) {
-  return commit((s) => applyTransaction(s, tx({ type: 'income', amount, to: accountId, desc })));
+  const legs = money({ to: accountId, amount });
+  return commit((s) => applyTransaction(s, tx({ type: 'income', ...legs, to: accountId, desc })));
 }
 
-export function transfer(from, to, amount, desc = '') {
-  return commit((s) => applyTransaction(s, tx({ type: 'transfer', amount, from, to, desc })));
+/**
+ * Transferência. `amount` na moeda da conta de origem; entre moedas diferentes,
+ * `received` é o que chegou, na moeda da conta de destino (sem ele, vale a cotação).
+ */
+export function transfer(from, to, amount, desc = '', received = null) {
+  const legs = money({ from, to, amount, received });
+  return commit((s) => applyTransaction(s, tx({ type: 'transfer', ...legs, from, to, desc })));
 }
 
-/** Ajuste manual para conferir com o banco: registra a diferença. */
+/** Ajuste manual para conferir com o banco: registra a diferença. `newBalance` na moeda da conta. */
 export function adjustBalance(accountId, newBalance) {
   const acc = getAccount(accountId);
   const delta = newBalance - acc.balance;
   if (delta === 0) return null;
-  return commit((s) => applyTransaction(s, tx({ type: 'adjust', amount: delta, to: accountId, desc: 'Ajuste de saldo' })));
+  const legs = money({ to: accountId, amount: delta });
+  return commit((s) => applyTransaction(s, tx({ type: 'adjust', ...legs, to: accountId, desc: 'Ajuste de saldo' })));
 }
 
-/** Confirma uma ocorrência prevista (Recebeu? / Pagou? / Fez o aporte?). */
+/**
+ * Confirma uma ocorrência prevista (Recebeu? / Pagou? / Fez o aporte?).
+ * `amount` na moeda da conta da receita ou despesa; aporte e fatura de cartão são sempre em reais.
+ */
 export function confirmOccurrence(event, { amount, date }) {
-  const base = { amount, date: isValidISO(date) ? date : todayISO(), ref: event.key, desc: event.name };
+  const legs = event.kind === 'contribution' || event.isCard ? moneyBRL({ from: event.accountId, amount })
+    : event.kind === 'income' ? money({ to: event.accountId, amount })
+      : money({ from: event.accountId, amount });
+  const base = { ...legs, date: isValidISO(date) ? date : todayISO(), ref: event.key, desc: event.name };
   const fields =
     event.kind === 'income' ? { type: 'income', to: event.accountId }
       : event.kind === 'expense' ? { type: 'expense', from: event.accountId }
@@ -192,20 +258,22 @@ export function skipOccurrence(event) {
   commit((s) => { s.settled[event.key] = { date: todayISO(), amount: 0, skipped: true }; });
 }
 
-/** Guarda parte de uma receita: transferência da conta dela para uma conta de meta. */
+/** Guarda parte de uma receita: transferência da conta dela para uma conta de meta. `amount` em reais. */
 export function saveFromIncome(incomeId, amount, toAccountId) {
   // uma poupança por receita, valor inteiro positivo e destino fora do orçamento; senão nada muda
-  const ok = state.transactions.some((t) => t.id === incomeId && t.type === 'income')
+  const source = state.transactions.find((t) => t.id === incomeId && t.type === 'income');
+  const ok = source
     && !state.transactions.some((t) => t.savingOf === incomeId)
     && Number.isSafeInteger(amount) && amount > 0 && getAccount(toAccountId)?.kind === 'goal';
   if (!ok) return null;
+  const legs = moneyBRL({ from: source.to, amount }); // receita em conta em dólar: sai o equivalente em dólar
   return commit((s) => {
     const inc = s.transactions.find((t) => t.id === incomeId && t.type === 'income');
     if (!inc) return null;
     delete inc.savingSkipped;
     s.settings.savingsAccountId = toAccountId;
     return applyTransaction(s, tx({
-      type: 'transfer', amount, from: inc.to, to: toAccountId,
+      type: 'transfer', ...legs, from: inc.to, to: toAccountId,
       desc: inc.desc ? `Poupança: ${inc.desc}`.slice(0, NAME_MAX) : 'Poupança', savingOf: inc.id,
     }));
   });
@@ -242,8 +310,16 @@ const PREFIX = { accounts: 'a', incomes: 'i', expenses: 'e', goals: 'g', contrib
 export function upsert(collection, item) {
   return commit((s) => {
     const list = s[collection];
+    const idx = item.id ? list.findIndex((x) => x.id === item.id) : -1;
+    if (collection === 'accounts') {
+      // a moeda é escolhida ao criar e não muda mais; só conta de gasto pode ser em dólar
+      const usd = idx >= 0 ? isUSD(list[idx]) : item.currency === 'USD' && item.kind === 'spending';
+      if (usd) Object.assign(item, { currency: 'USD', kind: 'spending' }); else delete item.currency;
+    }
+    if (collection === 'expenses' && item.isCard && isUSD(s.accounts.find((a) => a.id === item.accountId))) {
+      throw new Error('Cartão não sai de conta em dólar. Escolha uma conta em reais.');
+    }
     if (!item.id) item.id = newId(PREFIX[collection] || 'x');
-    const idx = list.findIndex((x) => x.id === item.id);
     if (idx >= 0) list[idx] = { ...list[idx], ...item };
     else list.push(item);
     if (collection === 'accounts') fixAccountRoles(s);

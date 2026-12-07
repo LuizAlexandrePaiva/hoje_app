@@ -3,10 +3,12 @@
 import { h, sheet, toast, amount } from '../dom.js';
 import { icon } from '../icons.js';
 import * as store from '../../data/store.js';
-import { formatBRL, formatSigned } from '../../core/money.js';
+import { formatBRL, formatUSD, formatSigned } from '../../core/money.js';
 import { formatLong, addDays, relative, TIME_ZONE } from '../../core/dates.js';
 import { currentInvoices } from '../../core/schedule.js';
 import { adjustSheet, transferSheet, addButton, editAccount, deleteAccount, listItem, transactionSheet, invoiceSheet, TX_LABEL } from '../editors.js';
+import { isUSD, rateOf, balanceBRL, hasUSD } from '../../core/fx.js';
+import { balanceValue, usdNote, rateLine, quoteIsStale } from '../currency.js';
 
 const PAGE = 30;
 let historyLimit = PAGE; // cresce com "Ver mais" e volta ao abrir a aba de novo
@@ -26,12 +28,15 @@ function txValue(t) {
   return h('span', { class: 'li-value' }, formatSigned(t.amount, -1));
 }
 
-/** Uma linha de detalhe: hora (se houver), e a conta só quando não é a dos gastos do dia. */
+/**
+ * Uma linha de detalhe: hora (se houver), a conta só quando não é a dos gastos
+ * do dia e, em conta em dólar, o valor em dólar (o da direita é sempre em reais).
+ */
 function txSub(t, def) {
-  if (t.type === 'transfer' || t.type === 'contribution') return `De ${accName(t.from)} para ${accName(t.to)}`;
+  if (t.type === 'transfer' || t.type === 'contribution') return [`De ${accName(t.from)} para ${accName(t.to)}`, usdNote(t)].filter(Boolean).join(', ');
   const time = t.createdAt && (t.type === 'spend' || t.type === 'income') ? timeFmt.format(new Date(t.createdAt)) : null;
   const acc = t.from || t.to;
-  const parts = [time, acc !== def ? accName(acc) : null];
+  const parts = [usdNote(t), time, acc !== def ? accName(acc) : null];
   return parts.filter(Boolean).join(', ') || null;
 }
 
@@ -133,10 +138,15 @@ function accountSheet(ctx, a) {
     blocked.hidden = false;
     blocked.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   };
+  const usd = isUSD(a);
+  const rate = rateOf(ctx.state);
   sheet(a.name, () => [
     h('div', { class: 'stat' },
       h('span', { class: 'stat-label' }, 'Saldo'),
-      amount(formatBRL(a.balance), `lg ${a.balance < 0 ? 'neg' : ''}`, { 'data-fit': true })),
+      amount(usd ? formatUSD(a.balance) : formatBRL(a.balance), `lg ${a.balance < 0 ? 'neg' : ''}`, { 'data-fit': true }),
+      // conta em dólar: o valor em reais aparece sempre, com a cotação usada
+      usd && h('span', { class: 'stat-conv' }, rate ? formatBRL(balanceBRL(ctx.state, a)) : 'Sem cotação para converter'),
+      usd && rate > 0 && h('span', { class: 'field-hint' }, rateLine(ctx.state))),
     h('div', { class: 'form-actions' },
       h('button', { class: 'btn grow', onclick: () => adjustSheet(a) }, icon('edit', { size: 18 }), 'Ajustar saldo'),
       h('button', {
@@ -160,7 +170,7 @@ function accountSheet(ctx, a) {
 
 function accountRow(ctx, a) {
   const sub = a.kind === 'goal' ? goalsOf(ctx.state, a).join(', ') || null : ROLE_LABEL[roleOf(ctx.state, a)] || null;
-  return listItem(a.name, sub, h('span', { class: a.balance < 0 ? 'neg' : '' }, formatBRL(a.balance)), () => accountSheet(ctx, a));
+  return listItem(a.name, sub, balanceValue(a, ctx.state), () => accountSheet(ctx, a));
 }
 
 /** Cartão: a fatura que está por pagar, com o vencimento e o valor que o app prevê. */
@@ -169,19 +179,26 @@ function cardRow(ctx, o) {
   return listItem(o.name, h('span', { class: o.date <= ctx.today ? 'warn-text' : '' }, due), formatSigned(o.amount, -1), () => invoiceSheet(o.key));
 }
 
+const rate0 = (ctx) => rateOf(ctx.state) > 0;
+
 export function renderAccounts(ctx) {
   if (ctx.prevRoute !== '#/contas') historyLimit = PAGE;
   const spending = ctx.state.accounts.filter((a) => a.kind === 'spending');
   const goal = ctx.state.accounts.filter((a) => a.kind === 'goal');
-  const total = spending.reduce((s, a) => s + a.balance, 0);
-  const outside = goal.reduce((s, a) => s + a.balance, 0);
+  // o total é sempre em reais: conta em dólar entra pelo valor convertido
+  const total = spending.reduce((s, a) => s + balanceBRL(ctx.state, a), 0);
+  const outside = goal.reduce((s, a) => s + balanceBRL(ctx.state, a), 0);
+  const dollars = hasUSD(ctx.state);
+  const stale = quoteIsStale(ctx.state.fx);
   const cards = currentInvoices(ctx.state, ctx.today);
   return h('div', { class: 'screen accounts' },
     h('header', { class: 'screen-head' }, h('div', { class: 'titles' }, h('h1', {}, 'Contas'))),
     h('section', { class: 'hero' },
       h('p', { class: 'hero-label' }, 'Nas contas de gasto'),
       amount(formatBRL(total), `summary-value lg ${total < 0 ? 'neg' : ''}`, { 'data-fit': true }),
-      goal.length > 0 && h('p', { class: 'hero-note' }, `Fora do orçamento: ${formatBRL(outside)}`)),
+      goal.length > 0 && h('p', { class: 'hero-note' }, `Fora do orçamento: ${formatBRL(outside)}`),
+      dollars && h('p', { class: `hero-note ${rate0(ctx) ? '' : 'warn-text'}` }, rate0(ctx) ? `Com o dólar convertido. ${rateLine(ctx.state)}` : 'Sem cotação do dólar: as contas em dólar não entram no total.'),
+      dollars && stale && h('p', { class: 'hero-note warn-text' }, 'A cotação não é atualizada há mais de um dia. Veja em Ajustes.')),
     h('h2', { class: 'section-label' }, 'Contas de gasto'),
     h('section', { class: 'card flush' }, h('ul', { class: 'list' }, spending.map((a) => accountRow(ctx, a)))),
     cards.length > 0 && h('h2', { class: 'section-label' }, 'Cartões'),

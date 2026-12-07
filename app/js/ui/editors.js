@@ -4,23 +4,64 @@
 import { h, sheet, closeSheet, toast, confirmDialog, afterSheetClosed, joinList, focusField, centerInSheet, fitText, amount as moneyText } from './dom.js';
 import { icon } from './icons.js';
 import * as store from '../data/store.js';
-import { formatBRL, formatBRLShort, formatSigned, formatPercent, parseBRL, toInput } from '../core/money.js';
+import { formatBRL, formatBRLShort, formatUSD, formatMoney, formatSigned, formatPercent, parseBRL, toInput } from '../core/money.js';
 import { todayISO, formatDayMonth, formatMonth, shiftMonth, monthKey, relative, isValidISO, addDays, TIME_ZONE } from '../core/dates.js';
 import { MAX_MOVE_DAYS, occurrenceByKey, currentInvoices } from '../core/schedule.js';
 import { invoiceKey, parseInvoiceKey, sortInvoiceItems, validItemDate, ITEM_DATE_MIN, ITEM_DATE_MAX } from '../core/invoice.js';
 import { computeDailyBudget, withDelta } from '../core/budget.js';
 import { suggestRefill } from '../core/refill.js';
 import { SAVINGS, openSavings, suggestSaving } from '../core/savings.js';
+import { isUSD, rateOf, usdToBRL, brlToUSD, balanceBRL, formatRate, rateFromNumber } from '../core/fx.js';
+import * as rates from '../data/rates.js';
+import { currencyOf, balanceText, balanceValue, nowInBRL, rateLine } from './currency.js';
 
 // ---------- campos ----------
 
 export function field(label, input, hint) {
-  const control = input.dataset?.money ? h('span', { class: 'money' }, input) : input.type === 'date' ? dateBox(input) : input;
+  const control = input.dataset?.money ? moneyBox(input) : input.type === 'date' ? dateBox(input) : input;
   return h('label', { class: 'field' },
     h('span', { class: 'field-label' }, label),
     control,
     hint && h('span', { class: 'field-hint' }, hint));
 }
+
+/** Campo de valor com o prefixo da moeda: "R$" ou, em conta em dólar, "US$". */
+function moneyBox(input) {
+  return h('span', { class: 'money', 'data-cur': input.dataset.cur || null }, input);
+}
+
+/** Troca a moeda de um campo de valor (o prefixo), antes ou depois de ele entrar na tela. */
+export function setFieldCurrency(input, currency) {
+  const symbol = currency === 'USD' ? 'US$' : null;
+  if (symbol) input.dataset.cur = symbol; else delete input.dataset.cur;
+  const box = input.closest('.money');
+  if (box && symbol) box.setAttribute('data-cur', symbol);
+  else if (box) box.removeAttribute('data-cur');
+}
+
+/**
+ * Campo de valor que pode ser de conta em dólar: `currency()` diz a moeda de
+ * agora. Em dólar, o prefixo vira "US$" e uma linha embaixo mostra o
+ * equivalente em reais do que foi digitado. Devolve a função que refaz isso
+ * (chame quando a conta escolhida mudar) e a linha, para pôr no formulário.
+ */
+function usdAware(input, currency) {
+  const hint = h('span', { class: 'field-hint', hidden: true, 'aria-live': 'polite' });
+  const sync = () => {
+    const usd = currency() === 'USD';
+    setFieldCurrency(input, usd ? 'USD' : undefined);
+    hint.hidden = !usd;
+    if (!usd) return;
+    const v = parseBRL(input.value);
+    hint.textContent = Number.isNaN(v) || v === 0 ? rateLine() : `${nowInBRL(v)}.`;
+  };
+  input.addEventListener('input', sync);
+  sync();
+  return { sync, hint };
+}
+
+/** Moeda da conta escolhida num seletor de contas. */
+const currencyOfSelect = (sel) => currencyOf(store.getAccount(sel.value));
 
 /**
  * Campo de data com o texto no formato do app ("8 de nov"). No telefone esse
@@ -173,8 +214,9 @@ function form(onSubmit, ...children) {
   }, ...children);
 }
 
+// conta em dólar leva a marca no nome: num seletor é o que avisa que o valor muda de moeda
 const accountOptions = (state, kind) =>
-  state.accounts.filter((a) => !kind || a.kind === kind).map((a) => [a.id, a.name]);
+  state.accounts.filter((a) => !kind || a.kind === kind).map((a) => [a.id, isUSD(a) ? `${a.name} (US$)` : a.name]);
 
 // ---------- contas ----------
 
@@ -183,13 +225,37 @@ const KIND_HINT = {
   goal: 'Fica fora do orçamento (metas e investimentos).',
 };
 
+const CURRENCY_HINT = {
+  BRL: null,
+  USD: 'O saldo fica em dólar e entra no limite do dia convertido pela cotação do momento. A moeda não muda depois.',
+};
+
 export function editAccount(account, { draft, kind: presetKind, onSaved } = {}) {
   const isNew = !account;
   const a = account || { name: '', kind: presetKind || 'spending', balance: 0, ...draft };
   const name = textInput(a.name, { placeholder: 'Ex.: Conta corrente', ...waitForTap(isNew) });
   const kindHint = h('span', { class: 'field-hint' }, KIND_HINT[a.kind]);
-  const kind = segmented([['spending', 'De gasto'], ['goal', 'De meta']], a.kind, (v) => { kindHint.textContent = KIND_HINT[v]; });
+  const currencyHint = h('span', { class: 'field-hint', hidden: true });
+  // moeda: só ao criar e só em conta de gasto (conta de meta é sempre em reais)
+  const currency = segmented([['BRL', 'Real'], ['USD', 'Dólar']], isUSD(a) ? 'USD' : 'BRL', () => {
+    // a cotação mais nova já fica à mão para mostrar o saldo convertido
+    if (currency.value === 'USD') rates.refresh({ force: true }).then(() => { if (balance.isConnected) syncCurrency(); });
+    syncCurrency();
+  });
+  const currencyField = h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Moeda'), currency.el, currencyHint);
+  const kind = segmented([['spending', 'De gasto'], ['goal', 'De meta']], a.kind, (v) => { kindHint.textContent = KIND_HINT[v]; syncCurrency(); });
   const balance = moneyInput(isNew ? null : a.balance);
+  const inUSD = () => (isNew ? kind.value === 'spending' && currency.value === 'USD' : isUSD(a));
+  const money = usdAware(balance, () => (inUSD() ? 'USD' : undefined));
+  const balanceHint = h('span', { class: 'field-hint' }, 'Negativo? Use o sinal de menos.');
+  function syncCurrency() {
+    currencyField.hidden = kind.value !== 'spending';
+    const text = CURRENCY_HINT[inUSD() ? 'USD' : 'BRL'];
+    currencyHint.textContent = text || '';
+    currencyHint.hidden = !text;
+    money.sync();
+  }
+  syncCurrency();
   const err = errorBox();
   sheet(isNew ? 'Nova conta' : 'Editar conta', (close) => form(() => {
     if (!name.value.trim()) return fail(err, 'Dê um nome à conta.', name);
@@ -198,15 +264,20 @@ export function editAccount(account, { draft, kind: presetKind, onSaved } = {}) 
       const v = balance.value.trim() === '' ? 0 : parseBRL(balance.value);
       if (Number.isNaN(v)) return fail(err, 'Use só números, como 1.250,00 ou -80.', balance);
       item.balance = v;
+      if (inUSD()) item.currency = 'USD'; else delete item.currency;
     }
     const saved = store.upsert('accounts', item);
     if (onSaved) afterSheetClosed(() => onSaved(saved)); else close();
   },
   field('Nome', name),
-  h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Tipo'), kind.el, kindHint),
+  // conta em dólar é sempre de gasto: o tipo não muda
+  isUSD(a) && !isNew
+    ? h('p', { class: 'field-hint' }, 'Conta em dólar, de gasto. O saldo entra no limite do dia convertido pela cotação do momento.')
+    : h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Tipo'), kind.el, kindHint),
+  isNew && currencyField,
   isNew
-    ? field('Saldo hoje', balance, 'Negativo? Use o sinal de menos.')
-    : h('p', { class: 'field-hint' }, `Saldo atual: ${formatBRL(a.balance)}. Para corrigir, use “Ajustar saldo” na ficha da conta.`),
+    ? h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'Saldo hoje'), moneyBox(balance), money.hint, balanceHint)
+    : h('p', { class: 'field-hint' }, `Saldo atual: ${balanceText(a)}. Para corrigir, use “Ajustar saldo” na ficha da conta.`),
   err,
   actions(!isNew && (() => deleteAccount(a, (msg) => fail(err, msg))))));
 }
@@ -225,12 +296,15 @@ export async function deleteAccount(a, onBlocked = toast) {
 
 function exceptionsEditor(exceptions = {}) {
   const rows = h('div', { class: 'stack-sm' });
+  let currency; // 'USD' quando a conta escolhida é em dólar
   const addRow = (month = '', cents = null) => {
     const m = h('input', { type: 'month', value: month, 'aria-label': 'Mês' });
     const v = moneyInput(cents, { 'aria-label': 'Valor no mês' });
-    const row = h('div', { class: 'exc-row' }, m, h('span', { class: 'money' }, v),
+    setFieldCurrency(v, currency);
+    const row = h('div', { class: 'exc-row' }, m, moneyBox(v),
       h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Remover exceção', onclick: () => row.remove() }, icon('close', { size: 18 })));
     row._read = () => ({ month: m.value, cents: parseBRL(v.value) });
+    row._input = v;
     rows.append(row);
   };
   Object.entries(exceptions).sort().forEach(([mk, c]) => addRow(mk, c));
@@ -248,7 +322,12 @@ function exceptionsEditor(exceptions = {}) {
     }
     return out;
   };
-  return { el, read };
+  /** Os valores acompanham a moeda da conta da receita ou despesa. */
+  const setCurrency = (cur) => {
+    currency = cur;
+    for (const row of rows.children) setFieldCurrency(row._input, cur);
+  };
+  return { el, read, setCurrency };
 }
 
 // ---------- receitas ----------
@@ -279,12 +358,17 @@ export function editIncome(income, { draft, onSaved } = {}) {
   const name = textInput(i.name, { placeholder: 'Ex.: Salário', ...waitForTap(isNew) });
   const amount = moneyInput(i.amount);
   const account = select(accountOptions(state), i.accountId);
+  // conta em dólar: o valor da receita é em dólar e entra no limite convertido
+  const money = usdAware(amount, () => currencyOfSelect(account));
   const n = numberInput(i.rule.type === 'businessDay' ? i.rule.n : 5, { maxlength: 2, 'aria-label': 'Qual dia útil' });
   const day = numberInput(i.rule.type === 'fixedDay' ? i.rule.day : 10, { maxlength: 2, 'aria-label': 'Dia do mês' });
   const sat = switchRow('Sábado conta como dia útil', 'Se cair no sábado, recebe na sexta.', i.rule.countSaturday);
   const salary = switchRow('É o salário', 'A linha do tempo vai até um mês depois dele.', i.isSalary);
   const since = dateInput(i.since || todayISO());
   const exc = exceptionsEditor(i.exceptions);
+  const syncMoney = () => { money.sync(); exc.setCurrency(currencyOfSelect(account)); };
+  account.addEventListener('change', syncMoney);
+  syncMoney();
   const nRow = inlineField('Qual dia útil', n, 'Desconta fins de semana e feriados.');
   const dayRow = inlineField('Dia do mês', day, 'Em meses curtos, o último dia.');
   const moreOpts = more('Mais opções', exc.el, field('Contar a partir de', since, 'Datas anteriores são ignoradas.'));
@@ -333,6 +417,7 @@ export function editIncome(income, { draft, onSaved } = {}) {
   },
   field('Nome', name),
   h('div', { class: 'field-row' }, field('Valor', amount), field('Entra em', account)),
+  money.hint,
   h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Quando cai'), ruleType.el),
   nRow, dayRow, onceRow, sat.el, salary.el,
   moreOpts,
@@ -353,10 +438,15 @@ export function editExpense(expense) {
   const name = textInput(e.name, { placeholder: 'Ex.: Fatura do cartão', ...waitForTap(isNew) });
   const amount = moneyInput(e.amount);
   const account = select(spending, e.accountId);
+  // conta em dólar: o valor da despesa é em dólar e sai do limite convertido
+  const money = usdAware(amount, () => currencyOfSelect(account));
   const day = numberInput(e.day, { maxlength: 2, 'aria-label': 'Dia do vencimento' });
   const since = dateInput(e.since || todayISO());
   const exc = exceptionsEditor(e.exceptions);
   const card = switchRow('É cartão de crédito', 'Dá para detalhar os gastos de cada fatura.', e.isCard);
+  const syncMoney = () => { money.sync(); exc.setCurrency(currencyOfSelect(account)); };
+  account.addEventListener('change', syncMoney);
+  syncMoney();
   const amountField = field('Valor', amount);
   const syncCard = () => { amountField.querySelector('.field-label').textContent = card.input.checked ? 'Valor previsto' : 'Valor'; };
   card.input.addEventListener('change', syncCard);
@@ -375,6 +465,8 @@ export function editExpense(expense) {
     if (!isValidISO(since.value)) { moreOpts.open = true; return fail(err, 'Escolha a data de início.', since); }
     let exceptions;
     try { exceptions = exc.read(); } catch (x) { return fail(err, x.message); }
+    // a fatura é sempre em reais: cartão não sai de conta em dólar
+    if (card.input.checked && currencyOfSelect(account) === 'USD') return fail(err, 'Cartão de crédito sai de conta em reais. Escolha outra conta.', account);
     const saved = store.upsert('expenses', { ...e, name: name.value.trim(), amount: v, accountId: account.value, day: d, exceptions, since: since.value, isCard: card.input.checked });
     close();
     if (card.input.checked && !e.isCard && store.getState().setupDone) {
@@ -384,6 +476,7 @@ export function editExpense(expense) {
   },
   field('Nome', name),
   h('div', { class: 'field-row' }, amountField, field('Sai de', account)),
+  money.hint,
   inlineField('Dia do vencimento', day),
   card.el,
   current && h('button', { type: 'button', class: 'btn block', onclick: () => invoiceSheet(current.key) }, 'Abrir fatura'),
@@ -436,6 +529,11 @@ export function editContribution(contribution, goalId) {
   const amount = moneyInput(c.amount, waitForTap(isNew));
   const date = dateInput(c.date);
   const from = select(accountOptions(state, 'spending'), c.fromAccountId);
+  // o aporte é sempre em reais (a meta é em reais); de conta em dólar sai o equivalente
+  const fromHint = h('span', { class: 'field-hint', hidden: true }, 'O valor do aporte é em reais. Da conta em dólar sai o equivalente pela cotação do dia em que você confirmar.');
+  const syncFrom = () => { fromHint.hidden = currencyOfSelect(from) !== 'USD'; };
+  from.addEventListener('change', syncFrom);
+  syncFrom();
   const err = errorBox();
   const settledC = state.settled[`contribution:${c.id}`];
   const done = settledC && !settledC.skipped;
@@ -449,6 +547,7 @@ export function editContribution(contribution, goalId) {
   h('p', { class: 'sheet-lead' }, done ? 'Este aporte já foi feito. Para desfazer, exclua a movimentação em Contas.' : `Para ${goal?.name ?? 'a meta'}. Já sai do orçamento na data.`),
   h('div', { class: 'field-row' }, field('Valor', amount), field('Data', date)),
   field('Sai de', from),
+  fromHint,
   err,
   actions(!isNew && (async () => {
     if (await confirmDialog('Excluir aporte?', 'Ele deixa de ser previsto.', 'Excluir', true)) store.remove('contributions', c.id);
@@ -459,38 +558,98 @@ export function editContribution(contribution, goalId) {
 
 export function adjustSheet(account) {
   const balance = moneyInput(account.balance);
+  const money = usdAware(balance, () => currencyOf(account));
   const err = errorBox();
   sheet(`Ajustar saldo: ${account.name}`, (close) => form(() => {
     const v = parseBRL(balance.value);
     if (Number.isNaN(v)) return fail(err, 'Use só números, como 1.250,00 ou -80.', balance);
-    const t = store.adjustBalance(account.id, v);
+    let t;
+    try { t = store.adjustBalance(account.id, v); } catch (e) { return fail(err, e.message); }
     close();
-    toast(t ? `Saldo ajustado (${t.amount > 0 ? '+' : '−'}${formatBRL(Math.abs(t.amount))})` : 'O saldo já estava certo');
+    const delta = t ? t.usd?.to ?? t.amount : 0; // na moeda da conta
+    toast(t ? `Saldo ajustado (${formatSigned(delta, delta > 0 ? 1 : -1, { currency: currencyOf(account) })})` : 'O saldo já estava certo');
   },
   h('p', { class: 'sheet-lead' }, 'Digite o saldo que o banco mostra agora.'),
-  field('Saldo real', balance),
+  h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'Saldo real'), moneyBox(balance), money.hint),
   err,
   actions(null, 'Salvar saldo')));
 }
 
+/**
+ * Transferência entre contas. `amount` (opcional) vem em reais, que é como o
+ * app calcula resgates e sobras; se a conta de origem é em dólar, o campo
+ * mostra o equivalente. Entre moedas diferentes aparecem os dois valores: o que
+ * sai e o que chega (preenchido pela cotação, e editável, porque o banco usa a dele).
+ */
 export function transferSheet({ from, to, amount, title = 'Transferir', okLabel = 'Transferir', desc = '', note } = {}) {
   const state = store.getState();
   const opts = accountOptions(state);
   const fromSel = select(opts, from || state.settings.reserveAccountId || opts[0]?.[0]);
   const toSel = select(opts, to || state.settings.defaultAccountId || opts[1]?.[0]);
-  const value = moneyInput(amount ?? null, { 'data-noautofocus': '1' });
+  const rate = () => rateOf(store.getState());
+  const usdFrom = () => currencyOfSelect(fromSel) === 'USD';
+  const usdTo = () => currencyOfSelect(toSel) === 'USD';
+  const cross = () => usdFrom() !== usdTo();
+  /** O que chega, pela cotação, para o que sai. */
+  const convert = (v) => (usdFrom() ? usdToBRL(v, rate()) : brlToUSD(v, rate()));
+  const value = moneyInput(null, { 'data-noautofocus': '1' });
+  const got = moneyInput(null, { 'data-noautofocus': '1', 'aria-label': 'Valor que chega' });
+  const valueLabel = h('span', { class: 'field-label' }, 'Valor');
+  const valueHint = h('span', { class: 'field-hint', hidden: true });
+  const gotHint = h('span', { class: 'field-hint' });
+  const gotField = h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'Valor que chega'), moneyBox(got), gotHint);
+  let gotTyped = false; // o que chega foi digitado: deixa de acompanhar o que sai
+  if (amount != null) {
+    // valor sugerido, em reais: o lado em reais fica exato; o lado em dólar, pela cotação
+    if (usdFrom() && !usdTo()) { value.value = rate() ? toInput(brlToUSD(amount, rate())) : ''; got.value = toInput(amount); }
+    else if (usdFrom()) value.value = rate() ? toInput(brlToUSD(amount, rate())) : '';
+    else { value.value = toInput(amount); if (usdTo() && rate()) got.value = toInput(brlToUSD(amount, rate())); }
+  }
+  const sync = ({ recalc = false } = {}) => {
+    setFieldCurrency(value, usdFrom() ? 'USD' : undefined);
+    setFieldCurrency(got, usdTo() ? 'USD' : undefined);
+    const x = cross();
+    gotField.hidden = !x;
+    valueLabel.textContent = x ? 'Valor que sai' : 'Valor';
+    const v = parseBRL(value.value);
+    const ok = !Number.isNaN(v) && v > 0;
+    if (x && recalc && !gotTyped) got.value = ok && rate() ? toInput(convert(v)) : '';
+    // entre contas em dólar: o equivalente em reais do que está sendo movido
+    valueHint.hidden = x || !usdFrom();
+    if (!valueHint.hidden) valueHint.textContent = ok ? `${nowInBRL(v)}.` : rateLine();
+    if (x) {
+      const g = parseBRL(got.value);
+      const usd = usdFrom() ? v : g;
+      const brl = usdFrom() ? g : v;
+      const used = usd > 0 && brl > 0 ? rateFromNumber(brl / usd) : 0;
+      gotHint.textContent = !rate() && !used ? 'Sem cotação do dólar: digite quanto chegou.'
+        : used && used !== rate() ? `Nesta troca o dólar sai a ${formatRate(used)}. ${rateLine()}`
+          : `${rateLine()} Se o banco usou outro valor, corrija.`;
+    }
+  };
+  value.addEventListener('input', () => sync({ recalc: true }));
+  got.addEventListener('input', () => { gotTyped = got.value.trim() !== ''; sync(); });
+  for (const sel of [fromSel, toSel]) sel.addEventListener('change', () => { gotTyped = false; sync({ recalc: true }); });
+  sync();
   const err = errorBox();
   sheet(title, (close) => form(() => {
     const v = parseBRL(value.value);
     if (Number.isNaN(v) || v <= 0) return fail(err, 'Informe o valor.', value);
     if (fromSel.value === toSel.value) return fail(err, 'Escolha contas diferentes em De e Para.', toSel);
-    store.transfer(fromSel.value, toSel.value, v, desc);
+    let received = null;
+    if (cross()) {
+      received = parseBRL(got.value);
+      if (Number.isNaN(received) || received <= 0) return fail(err, 'Informe quanto chegou na outra conta.', got);
+    }
+    const text = formatMoney(v, usdFrom() ? 'USD' : undefined);
+    try { store.transfer(fromSel.value, toSel.value, v, desc, received); } catch (e) { return fail(err, e.message); }
     close();
-    toast(`${formatBRL(v)} transferidos`);
+    toast(`${text} transferidos`);
   },
   h('p', { class: 'sheet-lead' }, note || 'Transferências não contam como gasto.'),
-  field('Valor', value),
   h('div', { class: 'field-row' }, field('De', fromSel), field('Para', toSel)),
+  h('label', { class: 'field' }, valueLabel, moneyBox(value), valueHint),
+  gotField,
   err,
   actions(null, okLabel)));
 }
@@ -520,7 +679,9 @@ export function eventSheet(event) {
   sheet(event.name, () => [
     h('div', { class: 'stat' },
       h('span', { class: 'stat-label' }, `Previsto para ${formatDayMonth(event.date, ref)}${moved ? `, era ${formatDayMonth(event.originalDate, ref)}` : ''}`),
-      moneyText(formatBRL(event.amount), `lg ${event.kind === 'income' ? 'pos' : ''}`, { 'data-fit': true })),
+      moneyText(formatBRL(event.amount), `lg ${event.kind === 'income' ? 'pos' : ''}`, { 'data-fit': true }),
+      // conta em dólar: o valor cadastrado é em dólar; os reais acompanham a cotação até a confirmação
+      event.usd != null && h('span', { class: 'field-hint' }, `${formatUSD(event.usd)}. ${rateLine()}`)),
     h('button', { class: 'btn primary block', onclick: () => confirmOccurrenceSheet(event) }, cfg.early),
     h('button', { class: 'btn block', onclick: () => moveSheet(event) }, 'Mudar a data'),
   ]);
@@ -559,7 +720,10 @@ export function moveSheet(event) {
 export function confirmOccurrenceSheet(event) {
   const today = todayISO();
   const cfg = CONFIRM[event.kind];
-  const amount = moneyInput(event.amount, { 'data-noautofocus': '1' });
+  // receita ou despesa de conta em dólar: confirma-se o valor em dólar, como veio no extrato
+  const usd = event.usd != null;
+  const amount = moneyInput(usd ? event.usd : event.amount, { 'data-noautofocus': '1' });
+  const money = usdAware(amount, () => (usd ? 'USD' : undefined));
   const date = dateInput(event.date <= today ? event.date : today, { max: today });
   const err = errorBox();
   const acc = store.getAccount(event.accountId);
@@ -568,13 +732,15 @@ export function confirmOccurrenceSheet(event) {
     const v = parseBRL(amount.value);
     if (Number.isNaN(v) || v < 0) return fail(err, 'Use só números, como 2.500,00.', amount);
     if (!isValidISO(date.value) || date.value > today) return fail(err, 'Escolha hoje ou uma data passada. Se ainda vai acontecer, use “Vai ser em outro dia”.', date);
-    const t = store.confirmOccurrence(event, { amount: v, date: date.value });
+    let t;
+    try { t = store.confirmOccurrence(event, { amount: v, date: date.value }); } catch (e) { return fail(err, e.message); }
     close();
     const tip = event.kind === 'income' ? savingTip(t) : {};
-    toast(`${event.name}: ${formatBRL(v)} registrado${tip.note || ''}`, tip.action);
+    toast(`${event.name}: ${usd ? `${formatUSD(v)} (${formatBRL(t.amount)})` : formatBRL(v)} registrado${tip.note || ''}`, tip.action);
   },
   h('p', { class: 'sheet-lead' }, `Previsto para ${formatDayMonth(event.date, ref)}. ${cfg.where} ${acc?.name ?? 'conta excluída'}.`),
   h('div', { class: 'field-row' }, field('Valor', amount), field('Data', date)),
+  money.hint,
   err,
   h('div', { class: 'form-actions' },
     h('button', {
@@ -613,6 +779,7 @@ export function savingSheet(txId) {
   const { tx } = s;
   const name = tx.desc || 'Receita';
   const from = store.getAccount(tx.to);
+  const fromBalance = balanceBRL(state, from); // a poupança é em reais, mesmo saindo de conta em dólar
   const goals = accountOptions(state, 'goal');
   const toSel = goals.length > 1 ? select(goals, s.to) : null;
   const value = moneyInput(s.amount, { 'data-noautofocus': '1' });
@@ -647,14 +814,15 @@ export function savingSheet(txId) {
     const v = read();
     if (Number.isNaN(v) || v <= 0) return fail(err, 'Informe o valor.', value);
     if (v > s.cap) return fail(err, `No máximo ${formatBRL(s.cap)}, ${formatPercent(SAVINGS.capBps)} do que entrou.`, value);
-    if (v > from.balance) return fail(err, `${from.name} tem só ${formatBRL(from.balance)}.`, value);
+    if (v > fromBalance) return fail(err, `${from.name} tem só ${formatBRL(fromBalance)}.`, value);
     const to = store.getAccount(toSel ? toSel.value : s.to);
-    const t = to && store.saveFromIncome(tx.id, v, to.id);
+    let t;
+    try { t = to && store.saveFromIncome(tx.id, v, to.id); } catch (e) { return fail(err, e.message); }
     if (!t) { close(); return toast('Esta sugestão não está mais disponível.'); }
     close();
     toast(`${formatBRL(v)} guardados em ${to.name}`, { label: 'Desfazer', run: () => { store.deleteTransaction(t.id); toast('Poupança desfeita'); } });
   },
-  h('p', { class: 'sheet-lead' }, `${name}: entraram ${formatBRL(tx.amount)}. ${lead}`),
+  h('p', { class: 'sheet-lead' }, `${name}: entraram ${formatBRL(tx.amount)}${tx.usd?.to != null ? ` (${formatUSD(tx.usd.to)})` : ''}. ${lead}`),
   h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'Valor'), h('span', { class: 'money' }, value), hint),
   !goals.length && h('p', { class: 'field-hint' }, 'Falta uma conta de meta para receber o valor. Ela fica fora do limite do dia.'),
   toSel && field('Para', toSel, `Sai de ${from.name}. Faça a transferência no banco e registre aqui.`),
@@ -663,7 +831,7 @@ export function savingSheet(txId) {
     h('div', { class: 'calc' },
       row('Entrou', formatBRL(tx.amount)),
       row(`Teto de ${formatPercent(SAVINGS.capBps)}`, formatBRL(s.cap)),
-      s.limitedBy === 'balance' && row(`Saldo de ${from.name}`, formatBRL(from.balance)),
+      s.limitedBy === 'balance' && row(`Saldo de ${from.name}`, formatBRL(fromBalance)),
       row('Limite do dia hoje', formatBRL(now)),
       s.typical != null && row('Você costuma gastar por dia', formatBRL(s.typical)),
       row('Mínimo depois de guardar', formatBRL(s.floor)),
@@ -710,6 +878,8 @@ export function listItem(main, sub, value, onclick, badge) {
 }
 
 const accName = (state, id) => state.accounts.find((a) => a.id === id)?.name ?? 'conta excluída';
+/** Valor cadastrado de uma receita ou despesa, na moeda da conta dela: "US$ 300" ou "R$ 2.500". */
+const itemAmount = (state, item) => formatMoney(item.amount, currencyOf(state.accounts.find((a) => a.id === item.accountId)), { short: true });
 // a conta só é citada quando não é a padrão dos gastos
 const withAccount = (state, text, id) => (id === state.settings.defaultAccountId ? text : `${text}, ${accName(state, id)}`);
 
@@ -717,7 +887,7 @@ export function accountsList(state, title = 'Contas') {
   const role = (a) => (a.id === state.settings.defaultAccountId ? 'Gastos do dia'
     : a.id === state.settings.reserveAccountId ? 'Reserva' : a.kind === 'goal' ? 'De meta' : 'De gasto');
   return listCard(title,
-    state.accounts.map((a) => listItem(a.name, role(a), formatBRL(a.balance), () => editAccount(a))),
+    state.accounts.map((a) => listItem(a.name, role(a), balanceValue(a, state), () => editAccount(a))),
     'Nenhuma conta ainda.', () => editAccount(), 'Nova conta');
 }
 
@@ -726,13 +896,13 @@ export function incomesList(state, title = 'Receitas') {
   const visible = state.incomes.filter((i) => !(i.rule?.type === 'once' && state.settled[`income:${i.id}:unica`]));
   return listCard(title,
     visible.map((i) => listItem(i.name, withAccount(state, describeRule(i.rule), i.accountId),
-      formatBRLShort(i.amount), () => editIncome(i), i.isSalary && h('span', { class: 'badge' }, 'Salário'))),
+      itemAmount(state, i), () => editIncome(i), i.isSalary && h('span', { class: 'badge' }, 'Salário'))),
     'Nenhuma receita ainda.', () => editIncome(), 'Nova receita');
 }
 
 export function expensesList(state, title = 'Despesas fixas') {
   return listCard(title,
-    state.expenses.map((e) => listItem(e.name, withAccount(state, `Dia ${e.day}`, e.accountId), formatBRLShort(e.amount), () => editExpense(e), e.isCard && h('span', { class: 'badge' }, 'Cartão'))),
+    state.expenses.map((e) => listItem(e.name, withAccount(state, `Dia ${e.day}`, e.accountId), itemAmount(state, e), () => editExpense(e), e.isCard && h('span', { class: 'badge' }, 'Cartão'))),
     'Nenhuma despesa fixa.', () => editExpense(), 'Nova despesa');
 }
 
@@ -766,6 +936,23 @@ export const TX_LABEL = {
 };
 const txTime = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: TIME_ZONE });
 
+/** Lançamento que tocou conta em dólar: quanto foi em dólar e a que cotação. */
+function usdLine(t) {
+  const { from, to } = t.usd || {};
+  if (from == null && to == null) return null;
+  const usd = Math.abs(from ?? to);
+  const used = usd && t.amount ? rateFromNumber(Math.abs(t.amount) / usd) : 0;
+  const at = used ? `, com o dólar a ${formatRate(used)}` : '';
+  // troca entre moedas: os dois valores são o que saiu e o que chegou
+  if (isMoveTx(t) && (from == null) !== (to == null)) {
+    return from != null
+      ? `Saíram ${formatUSD(from)} e chegaram ${formatBRL(t.amount)}${at}.`
+      : `Saíram ${formatBRL(t.amount)} e chegaram ${formatUSD(to)}${at}.`;
+  }
+  return `${formatUSD(usd)}${at}.`;
+}
+const isMoveTx = (t) => t.type === 'transfer' || t.type === 'contribution';
+
 /** Ficha de um lançamento: mostra valor e origem, permite renomear e excluir. */
 export function transactionSheet(t) {
   const label = TX_LABEL[t.type] || 'Lançamento';
@@ -789,7 +976,8 @@ export function transactionSheet(t) {
   },
   h('div', { class: 'stat' },
     h('span', { class: 'stat-label' }, `${when}, ${where}`),
-    moneyText(formatBRL(Math.abs(t.amount)), `lg ${t.type === 'income' ? 'pos' : ''}`, { 'data-fit': true })),
+    moneyText(formatBRL(Math.abs(t.amount)), `lg ${t.type === 'income' ? 'pos' : ''}`, { 'data-fit': true }),
+    usdLine(t) && h('span', { class: 'field-hint' }, usdLine(t))),
   field('Nome', name),
   savedOf > 0 && h('p', { class: 'field-hint' }, `Poupança desta receita: ${formatBRL(savedOf)}.`),
   actions(async () => {
